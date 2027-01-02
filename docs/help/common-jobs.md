@@ -22,13 +22,13 @@ Do three common jobs quickly: check bot health, review a finished card, and see 
 ## Steps
 1. Click **Fleet**.
    - **What you should see:** PC tiles with lanes, meters and freshness.
-   - ![Efficiency of common jobs step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step1.webp)
+   - ![Efficiency of common jobs step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step1.webp)
 2. Go back home, click **Needs you**, and open a card waiting for deploy approval.
    - **What you should see:** Review, QA and PR state beside the approval; no approval offered if the PR was closed without merging.
-   - ![Efficiency of common jobs step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step2-card.webp)
+   - ![Efficiency of common jobs step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step2-card.webp)
 3. Open **Fleet** and click a bot chip.
    - **What you should see:** The bot drawer with its current or last card.
-   - ![Efficiency of common jobs step 3../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step3.webp)
+   - ![Efficiency of common jobs step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step3.webp)
 
 ## How to check it worked
 Each job takes about the ideal clicks (1, 2, 2) and under a minute.

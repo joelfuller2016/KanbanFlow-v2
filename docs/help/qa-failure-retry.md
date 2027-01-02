@@ -22,7 +22,7 @@ See why a card failed QA, and see it get fixed and tested again.
 ## Steps
 1. Click **Needs you** and find a stuck item saying QA failed.
    - **What you should see:** "QA failed on TEST." with the project.
-   - ![Handle a QA failure in one project step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-003-step2.webp)
+   - ![Handle a QA failure in one project step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-003-step2.webp)
 2. Open it and read the evidence.
    - **What you should see:** Failing tests and output, with date.
    - _Screenshot: to verify in next live run._

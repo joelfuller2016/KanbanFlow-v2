@@ -22,16 +22,16 @@ On a phone, see what the bots are doing, whether anything needs you, and open on
 ## Steps
 1. Read the home page.
    - **What you should see:** Projects and the **Needs you** count; navigation icons with labels (added in #751).
-   - ![Phone first glance and card step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step1.webp)
+   - ![Phone first glance and card step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step1.webp)
 2. Tap **Fleet**.
    - **What you should see:** A summary strip ("N PCs up · N of N lanes busy · N needs you") and compact PC rows.
-   - ![Phone first glance and card step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step2.webp)
+   - ![Phone first glance and card step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step2.webp)
 3. Tap a PC row.
    - **What you should see:** PC detail with lanes and freshness.
-   - ![Phone first glance and card step 3../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step3.webp)
+   - ![Phone first glance and card step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step3.webp)
 4. Open a card, then close it.
    - **What you should see:** The card fits the screen; close returns to the previous view.
-   - ![Phone first glance and card step 4../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step4.webp)
+   - ![Phone first glance and card step 4](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step4.webp)
 
 ## How to check it worked
 You can answer what bots are doing and what needs you, and open and close a card.

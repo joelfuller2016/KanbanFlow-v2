@@ -22,7 +22,7 @@ Stop a running card and requeue it, or move it to another lane.
 ## Steps
 1. Open the card.
    - **What you should see:** The Worker bar shows the bot and **Stop & requeue**.
-   - ![Stop a bot's work or hand it to another bot step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-004-step2.webp)
+   - ![Stop a bot's work or hand it to another bot step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-004-step2.webp)
 2. Click **Stop & requeue** and read the confirmation sheet.
    - **What you should see:** It says the lease is revoked and the stage is queued again.
    - _Screenshot: to verify in next live run._

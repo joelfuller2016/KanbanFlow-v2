@@ -22,13 +22,13 @@ Find out, from the first screens, what your bots are doing right now and whether
 ## Steps
 1. Read the home page without clicking. Look at the **Needs you** count in the top bar.
    - **What you should see:** A count of items needing you. The home page lists projects and does not summarise bots.
-   - ![First glance step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step1.webp)
+   - ![First glance step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step1.webp)
 2. Click **Fleet** in the top bar (the icon labelled "Fleet overview").
    - **What you should see:** The Fleet map: "N bots idle / N working", machines online, stuck cards, and one tile per PC with lanes busy and an "Up · Ns ago" time.
-   - ![First glance step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step2.webp)
+   - ![First glance step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step2.webp)
 3. Check the time on each PC tile, and open a PC tile for detail if needed.
    - **What you should see:** Online PCs show a recent time; offline PCs show "last seen". A PC that stopped reporting is grey, not green.
-   - ![First glance step 3../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step3.webp)
+   - ![First glance step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-001-step3.webp)
 
 ## How to check it worked
 You can say how many bots are working, idle or stuck, and how many items need you, and the counts agree between the Fleet header and the tiles.

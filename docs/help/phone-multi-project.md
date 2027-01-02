@@ -22,16 +22,16 @@ On a phone, see which projects have bots working and which need you.
 ## Steps
 1. Tap **Fleet**.
    - **What you should see:** Summary strip and compact PC rows.
-   - ![Phone check across projects step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step2.webp)
+   - ![Phone check across projects step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step2.webp)
 2. Tap a PC row.
    - **What you should see:** Lanes and their cards.
-   - ![Phone check across projects step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step3.webp)
+   - ![Phone check across projects step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step3.webp)
 3. Look for the project of each card.
    - **What you should see:** Each card names its project.
    - _Screenshot: to verify in next live run._
 4. Open a card and close it.
    - **What you should see:** Fits the screen; returns to the list.
-   - ![Phone check across projects step 4../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step4.webp)
+   - ![Phone check across projects step 4](../user-tests/runs/assets/2027-01-02-3d37418/ut-007-step4.webp)
 
 ## How to check it worked
 You can say which projects have work and which need you.

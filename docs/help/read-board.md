@@ -22,16 +22,16 @@ Open a project board and tell what is in progress, what is blocked, and what was
 ## Steps
 1. On the home page, click **Open** on the KanbanFlow-v2 project.
    - **What you should see:** The board with columns and counts.
-   - ![Read the board step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step1.webp)
+   - ![Read the board step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step1.webp)
 2. Read the columns.
    - **What you should see:** Stages with counts; Done cards show their completion date (added in #751).
-   - ![Read the board step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step2.webp)
+   - ![Read the board step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step2.webp)
 3. Look at card density.
    - **What you should see:** Each card shows title, one status and assignee.
-   - ![Read the board step 3../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step3.webp)
+   - ![Read the board step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step3.webp)
 4. Open the filters and try **Blocked or stuck**, then clear.
    - **What you should see:** Stuck cards appear; clearing restores all cards.
-   - ![Read the board step 4../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step4.webp)
+   - ![Read the board step 4](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step4.webp)
 
 ## How to check it worked
 You can answer in progress, blocked and done today from the board.

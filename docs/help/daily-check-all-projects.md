@@ -22,7 +22,7 @@ See what needs you across all projects, then one project at a time.
 ## Steps
 1. Click **Needs you**.
    - **What you should see:** A ranked list across projects; each item shows its project name.
-   - ![Daily check across all projects step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-003-step1.webp)
+   - ![Daily check across all projects step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-003-step1.webp)
 2. Look for a way to narrow to one project.
    - **What you should see:** A project filter or grouping.
    - _Screenshot: to verify in next live run._

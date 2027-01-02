@@ -22,16 +22,16 @@ Find one numbered card (for example #3617) and learn its stage, who is working o
 ## Steps
 1. Use the search box on the home page and type the card number.
    - **What you should see:** A result with that card number, its title and stage.
-   - ![Find a specific card step 1../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step1.webp)
+   - ![Find a specific card step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step1.webp)
 2. Open the result.
    - **What you should see:** The card detail: stage, assignee, and a "Next" line saying what happens next.
-   - ![Find a specific card step 2../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step2.webp)
+   - ![Find a specific card step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step2.webp)
 3. Compare with the board and the bot working on it: open **Fleet**, then the worker chip or PC lane.
    - **What you should see:** The same stage and worker as on the card.
-   - ![Find a specific card step 3../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step4-worker.webp)
+   - ![Find a specific card step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step4-worker.webp)
 4. Close the card with **×**.
    - **What you should see:** You return to where you were.
-   - ![Find a specific card step 4../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step5.webp)
+   - ![Find a specific card step 4](../user-tests/runs/assets/2027-01-02-3d37418/ut-002-step5.webp)
 
 ## How to check it worked
 Stage, worker and next step read the same on the card, the board, the Fleet map and Needs you.
