@@ -4,11 +4,12 @@
 @if (view is { } card)
 {
     <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true"
-         id="@(Surface == "header" && card.State == "Awaiting deploy" ? "deploy-approval" : null)">
+         id="@(Surface == "header" ? "worker-bar" : null)">
+        @if (Surface == "header" && card.State == "Awaiting deploy") { <span id="deploy-approval"></span> }
         @if (card.Work?.Decision is { } decision && (decision.Stage == "deploy" || decision.Next != null))
         {
             <small>
-                @if (decision.Next != null && (Surface != "face" || decision.StuckReason != null))
+                @if (decision.Next != null && (Surface != "face" || decision.StuckReason != null || decision.QueueWarning != null))
                 {
                     <span class="d-block">@decision.Next</span>
                 }

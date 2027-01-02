@@ -216,7 +216,7 @@ else
             await using var db = await Factory.CreateDbContextAsync(ct);
             var decisionIds = currentIds.Union(queue.Items.Select(i => i.TaskId)).ToArray();
             var decisions = decisionIds.Length == 0 ? [] : await FleetDecision.ReadAsync(db,
-                Services.GetService<GitHubReadCache>(), ct, taskIds: decisionIds, utcNow: Clock.GetUtcNow().UtcDateTime);
+                Services.GetService<GitHubReadCache>(), ct, taskIds: decisionIds, utcNow: Clock.GetUtcNow().UtcDateTime, heartbeats: Beats);
             List<FleetMapCard> other = [];
             if (missing.Length > 0)
             {

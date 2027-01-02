@@ -140,7 +140,7 @@ public sealed class FleetCardStatusService(
                     .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).Select(e => e.Phase).FirstOrDefault()
             }).ToDictionaryAsync(l => l.Id, l => l.Phase, ct);
 
-        var decisions = await FleetDecision.ReadAsync(db, github, ct, projectId: projectId, utcNow: now.UtcDateTime);
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, projectId: projectId, utcNow: now.UtcDateTime, heartbeats: heartbeats);
         var result = new Dictionary<int, FleetCardStatusView>();
         foreach (var row in taskRows)
         {

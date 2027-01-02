@@ -358,6 +358,29 @@ public sealed class ProjectOutlineCancellationTests
     }
 
     [Fact]
+    public async Task DeepLinkLoadsOnlyTheRequestedEditingGraphWithinItsProject()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Ops", Project = new Project { Name = "Project" } };
+        var card = new TaskItem { Name = "Requested", Feature = feature,
+            AcceptanceCriteria = [new() { Text = "Check" }], Subtasks = [new() { Text = "Step" }],
+            Attachments = [new() { SourceUrl = "https://example.org" }] };
+        db.AddRange(card, new TaskItem { Name = "Unrelated", Feature = feature });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Null(await ProjectView.LoadLinkedTaskAsync(db, feature.ProjectId + 1, card.Id, default));
+        var loaded = await ProjectView.LoadLinkedTaskAsync(db, feature.ProjectId, card.Id, default);
+        Assert.NotNull(loaded);
+        Assert.Equal("Project", loaded.Feature.Project.Name);
+        Assert.Single(loaded.AcceptanceCriteria);
+        Assert.Single(loaded.Subtasks);
+        Assert.Single(loaded.Attachments);
+        Assert.Single(db.Tasks.Local);
+        Assert.Same(loaded, Assert.Single(loaded.Feature.Tasks));
+    }
+
+    [Fact]
     public async Task DeepLinkPrerenderShowsCardLoadingWithoutBuildingBoard()
     {
         using var factory = new SqliteTestFactory();

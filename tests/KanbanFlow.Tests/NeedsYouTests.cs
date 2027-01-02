@@ -243,6 +243,71 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal(before, client.Calls);
     }
 
+    [Theory]
+    [InlineData("checks", "PR #12")]
+    [InlineData("expired", "lease expired")]
+    [InlineData("error", "with an error")]
+    [InlineData("handoff", "handoff #")]
+    public async Task WaitingForQaDoesNotHideIndependentFailure(string failure, string expected)
+    {
+        var card = Card();
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "qa",
+            ReviewRecorded = true, ReviewVerdict = FleetReviewVerdicts.Approved, GitHubPrUrl = Pr });
+        if (failure == "expired")
+            db.FleetTaskLeases.Add(new() { TaskId = card.Id, MachineId = "pc", LaneId = "lane", ExpiresAt = Now.AddMinutes(-1) });
+        if (failure == "error")
+            db.FleetTaskLeaseHistories.Add(new() { TaskId = card.Id, MachineId = "pc", LaneId = "lane", EndReason = "error", EndedAt = Now });
+        if (failure == "handoff")
+            db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "worker", Summary = "CI", Outcome = "failed" });
+        await db.SaveChangesAsync();
+        using var logs = LoggerFactory.Create(_ => { });
+        var cache = new GitHubReadCache(new FakeGitHub(), new FleetWorkerOptions(), new Clock(),
+            logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
+        if (failure == "checks") await cache.GetPullAsync("example", "repo", 12, default);
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache);
+        var item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal("stuck", item.ReasonKind);
+        Assert.Contains(expected, item.Reason);
+    }
+
+    [Fact]
+    public async Task OnlyLiveLanesOnTheTargetMachineResolvePinsAndDeployNeedsALiveRole()
+    {
+        var clock = new Clock();
+        var beats = new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions());
+        var inbox = new NeedsYouService(factory, clock, new ConfigurationManager(), heartbeats: beats);
+        var build = Card();
+        var deploy = Card();
+        db.FleetWorkQueueItems.AddRange(
+            new FleetWorkQueueItem { TaskId = build.Id, ProjectId = feature.ProjectId, Status = "queued",
+                QueuedBy = "owner", TargetMachineId = "pc:Desk", TargetLaneId = "Old", Position = 1 },
+            new FleetWorkQueueItem { TaskId = deploy.Id, ProjectId = feature.ProjectId, Status = "queued",
+                QueuedBy = "owner", Stage = "deploy", Role = "deployer", Position = 2 });
+        db.FleetCardPipelines.Add(new() { TaskId = deploy.Id, ProjectId = feature.ProjectId, Stage = "deploy",
+            GitHubPrUrl = Pr, GitHubPrState = "closed" });
+        await db.SaveChangesAsync();
+        async Task Report(string name, string role) => await beats.RecordAsync(new(name, null, null, null, null, null,
+            null, null, null, null, null, null, Lanes: System.Text.Json.JsonSerializer.SerializeToElement(
+                new[] { new { laneId = "old", state = "working", role } })), default);
+        await Report("Other", "dev");
+        var items = (await inbox.GetAsync()).Items.ToDictionary(i => i.TaskId);
+        Assert.Equal("Pinned to lane Old, which no longer exists. Unpin or reassign.", items[build.Id].Reason);
+        Assert.EndsWith("#worker-bar", items[build.Id].ActionUrl);
+        Assert.Contains("No lane has the deployer role", items[deploy.Id].Reason);
+        Assert.Contains("PR #12 was closed", items[deploy.Id].Reason);
+        Assert.Equal("Old", (await db.FleetWorkQueueItems.AsNoTracking().SingleAsync(q => q.TaskId == build.Id)).TargetLaneId);
+        var snapshot = new PcSnapshot(Now, null, 1, 2, [], [new("old", 0)]);
+        await beats.RecordAsync(new("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Snapshot: System.Text.Json.JsonSerializer.SerializeToElement(snapshot)), default);
+        Assert.Equal(deploy.Id, Assert.Single((await inbox.GetAsync()).Items).TaskId);
+        await Report("DESK", "deployer");
+        var closed = Assert.Single((await inbox.GetAsync()).Items);
+        Assert.Equal(deploy.Id, closed.TaskId);
+        Assert.DoesNotContain("deployer", closed.Reason);
+        clock.Current = Now.AddMinutes(4);
+        Assert.Equal(2, (await inbox.GetAsync()).OwnerCount);
+    }
+
     [Fact]
     public async Task FreshCachedChecksOverrideReviewWithoutFetching()
     {

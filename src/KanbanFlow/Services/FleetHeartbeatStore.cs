@@ -81,6 +81,23 @@ public sealed class FleetHeartbeatStore(
             ? l with { State = "offline", Stale = true } : l).ToArray();
     }
 
+    internal async Task<List<WorkerLane>> LiveLanesAsync(AppDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var retired = await db.FleetMachinePreferences.AsNoTracking().Where(p => p.Retired)
+            .Select(p => p.MachineId).ToHashSetAsync(StringComparer.OrdinalIgnoreCase, ct);
+        List<WorkerLane> lanes = [];
+        foreach (var (machine, presence) in await ListPresenceAsync(now, ct))
+        {
+            if (!presence.Online || retired.Contains(machine)) continue;
+            foreach (var lane in WorkerLanes(machine, now).Where(l => !l.Stale && l.State != "offline"))
+                lanes.Add(new(machine, lane.Name, lane.State != "idle", lane.Role));
+            // Machine samples carry lane identities but don't advertise roles.
+            foreach (var lane in presence.Sample?.Snapshot.Lanes ?? [])
+                lanes.Add(new(machine, lane.LaneId, lane.AgentProcesses > 0, null));
+        }
+        return lanes;
+    }
+
     public async Task<FleetPcHeartbeat> RecordAsync(FleetHeartbeatRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);

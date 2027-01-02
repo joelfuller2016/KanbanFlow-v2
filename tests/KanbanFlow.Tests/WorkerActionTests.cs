@@ -343,6 +343,33 @@ public sealed partial class FleetHandoffPipelineTests
     }
 
     [Fact]
+    public async Task MissingLaneOffersExplicitUnpinWithoutChangingQueueOrderOrOtherTargets()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using var scope = app.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
+        await using var db = factory.CreateDbContext();
+        db.FleetWorkQueueItems.Add(new() { ProjectId = project, TaskId = id, QueuedBy = "owner",
+            Status = "queued", TargetMachineId = "pc:Desk", TargetEngine = "codex", TargetLaneId = "gone", Position = 7 });
+        await db.SaveChangesWithAuditAsync("owner");
+        var controls = await service.GetAsync(id);
+        Assert.True(controls.YourTurn);
+        Assert.Contains(controls.Actions, a => a.Id == "unpin");
+        Assert.Contains(controls.Actions, a => a.Id == "reassign");
+        var detail = await scope.ServiceProvider.GetRequiredService<FleetCardEventStore>().GetBoardAsync(id);
+        Assert.Equal(controls.Work!.Next, detail.Work!.Next);
+        Assert.Contains("Pinned to lane gone", detail.Work.Next);
+        Assert.False((await service.ExecuteAsync(id, "unpin", new(controls.Version))).Stale);
+        db.ChangeTracker.Clear();
+        var row = db.FleetWorkQueueItems.Single(i => i.TaskId == id);
+        Assert.Null(row.TargetLaneId);
+        Assert.Equal(("queued", 7, "pc:Desk", "codex"), (row.Status, row.Position, row.TargetMachineId, row.TargetEngine));
+        Assert.DoesNotContain((await service.GetAsync(id)).Actions, a => a.Id == "unpin");
+    }
+
+    [Fact]
     public async Task WorkerMovesClaimsAndUndo()
     {
         using var factory = new SqliteFileTestFactory();

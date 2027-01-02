@@ -20,7 +20,8 @@ public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary
 }
 
 public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
-    IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null)
+    IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null,
+    FleetHeartbeatStore? heartbeats = null)
 {
     public const string Stuck = "stuck", Review = "review", Deploy = "deploy", Blocked = "blocked", Stale = "stale";
     public static readonly IReadOnlyList<string> Kinds = [Stuck, Deploy, Review, Blocked, Stale];
@@ -85,7 +86,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
-        var decisions = await FleetDecision.ReadAsync(db, github, ct, utcNow: now);
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, utcNow: now,
+            heartbeats: heartbeats ?? new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions()));
         var reports = cards.Where(c => c.Evidence != null)
             .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
         var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
@@ -94,10 +96,19 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
         {
-            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null, string label = "Open card") =>
+            var decision = decisions.GetValueOrDefault(c.Id);
+            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null, string label = "Open card")
+            {
+                // Keep a single owner row even when a queue problem coincides with a failed check.
+                if (decision?.QueueWarning != null)
+                {
+                    if (reason != decision.Next) reason = $"{decision.Next} · {reason}";
+                    (pr, source, label) = (null, "#worker-bar", "Inspect worker");
+                }
                 items.Add(new(c.Id, c.ProjectId, c.ProjectName, c.Name, reason, kind,
                     DateTime.SpecifyKind(since ?? c.UpdatedAt, DateTimeKind.Utc),
                     pr == null ? label : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}{source}"));
+            }
 
             // One row per card. A failure takes precedence over a pending approval.
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
@@ -106,7 +117,6 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             var candidates = c.External.Concat(c.Attachments).Concat(c.Handoffs)
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
-            var decision = decisions.GetValueOrDefault(c.Id);
             var (pr, pull) = CurrentPull(decision?.PrUrl is { } selected ? [selected] : candidates);
             var evidence = c.Evidence is { } latest && current.Contains(latest.Id) ? latest : null;
             var report = evidence != null ? reports[evidence.Id] : default;
@@ -132,8 +142,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             }.Max();
             bool Unresolved(DateTime? at) => passedAt == null || at >= passedAt;
             static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
-            if (decision is { Actor: FleetActor.Bot, Next: not null }) continue;
-            if (decision?.StuckReason != null && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
+            // Bot ownership applies only to the stage decision. Checks and lease failures are independent.
+            if (decision is { Actor: FleetActor.Owner, StuckReason: not null, QueueWarning: null } && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
                 Add(Stuck, decision.Next!, qaAt, source: "#fleet-status", label: decision.QaFailure ? "Inspect QA" : "Inspect PR link");
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
@@ -148,6 +158,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired, source: "#fleet-status", label: "Inspect worker");
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
                 Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
+            else if (decision?.QueueWarning != null)
+                Add(Stuck, decision.Next!, c.PipelineAt);
             else if (decision?.Primary == "approve")
                 Add(Deploy, decision.Attention!,
                     c.PipelineAt, source: "#deploy-approval", label: "Review deploy");

@@ -22,6 +22,8 @@ internal static class WorkerActionRegistry
     private static readonly WorkerAction[] Actions =
     [
         new("send", "Send to fleet", "↗", ["Ready"], "Queue this card for a bot.", Primary: true),
+        new("unpin", "Unpin lane", "↔", ["Queued", "Awaiting deploy", "Deploy blocked", "Error", "Taken", "Mine"],
+            "Keep the machine, engine and queue position. Allow any matching lane.", Sheet: true),
         new("top", "Move to top", "⇈", ["Queued"], "Put this card first in the queue.", Primary: true, Undo: true),
         new("up", "Move up", "↑", ["Queued"], "Move one place earlier.", Undo: true),
         new("down", "Move down", "↓", ["Queued"], "Move one place later.", Undo: true),
@@ -72,8 +74,9 @@ internal static class WorkerActionRegistry
     };
 
     internal static WorkerAction[] For(string state, int index, int count, bool brief, string? pr, string environment,
-        bool dispatchPending = false, bool held = false) =>
-        Actions.Where(a => a.AllowedStates.Contains(state))
+        bool dispatchPending = false, bool held = false, bool pinned = false) =>
+        Actions.Where(a => a.AllowedStates.Contains(state) || pinned && a.Id == "reassign")
+        .Where(a => a.Id != "unpin" || pinned)
         .Where(a => a.Id != "stop" || state is not ("Awaiting deploy" or "Deploy blocked") || held)
         .Select(a => a.Id == "stop" && state is "Stalled" or "Error" or "Awaiting deploy" or "Deploy blocked" ? a with { Primary = false } : a)
         .Select(a => a.Id switch

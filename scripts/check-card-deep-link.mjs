@@ -21,9 +21,18 @@ try {
   await title.waitFor();
   const opened = Date.now();
   assert(await page.evaluate(() => window.cardBeforeBoard), "Board rendered before or with the card");
+  const comments = page.locator("#task-comment-input");
+  await comments.fill("Unsaved deep-link test draft");
   await page.locator(".project-shell").waitFor();
+  const board = Date.now();
   assert(await title.isVisible(), "Board render dismissed the card");
-  console.log(`Card visible in ${opened - start} ms, board visible in ${Date.now() - start} ms`);
+  assert.equal(await comments.inputValue(), "Unsaved deep-link test draft");
+  await title.click();
+  await page.locator("input#task-detail-title").waitFor();
+  await page.getByTestId("task-detail-close-button").click();
+  await title.waitFor({ state: "hidden" });
+  assert(await page.locator(".project-shell").isVisible(), "Closing the card hid the board");
+  console.log(`Card visible in ${opened - start} ms, board visible in ${board - start} ms`);
 } finally {
   await browser.close();
 }

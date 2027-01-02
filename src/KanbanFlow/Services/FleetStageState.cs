@@ -16,7 +16,15 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
     public string StageLabel => ClosedPull == null ? Name : $"{Name} · {ClosedPull}";
     public bool FormalReviewPending { get; init; }
     public string? BotActivity { get; init; }
-    public string? Next => Primary switch
+    public string? QueueWarning { get; init; }
+    public string? Next => (QueueWarning, StageNext) switch
+    {
+        (null, var next) => next,
+        (var warning, null) => warning,
+        (var warning, var next) => $"{warning} · {next}"
+    };
+
+    private string? StageNext => Primary switch
     {
         "approve" => $"{PrLabel} · awaiting deploy approval." + (FormalReviewPending ? " Formal review is also required." : ""),
         "review" => $"Review {PrLabel}.",
@@ -69,7 +77,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
 
     // Use the same packet precedence as GitHub sync. Batch the reads for board and inbox.
     internal static async Task<Dictionary<int, FleetDecision>> ReadAsync(AppDbContext db, GitHubReadCache? cache,
-        CancellationToken ct, int? taskId = null, int? projectId = null, int[]? taskIds = null, DateTime? utcNow = null)
+        CancellationToken ct, int? taskId = null, int? projectId = null, int[]? taskIds = null, DateTime? utcNow = null,
+        FleetHeartbeatStore? heartbeats = null)
     {
         var now = utcNow ?? DateTime.UtcNow;
         var links = await FleetPullLink.Links(db, taskId, projectId, taskIds).ToDictionaryAsync(l => l.TaskId, l => l.Url, ct);
@@ -109,7 +118,7 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                             .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).Select(e => e.Phase).FirstOrDefault()
                     }).FirstOrDefault()
             }).AsSplitQuery().ToListAsync(ct);
-        return rows.ToDictionary(r => r.TaskId, r =>
+        var decisions = rows.ToDictionary(r => r.TaskId, r =>
         {
             var url = links.GetValueOrDefault(r.TaskId) ?? r.Handoffs.FirstOrDefault()?.PrUrl
                 ?? MirroredDescription.PullRequestUrls(r.Mirror).FirstOrDefault() ?? r.GitHubPrUrl;
@@ -152,6 +161,34 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             }
             return decision;
         });
+
+        if (heartbeats == null) return decisions;
+
+        // Queue rows can precede the first pipeline record. Read only candidates, once per batch.
+        var waiting = await db.FleetWorkQueueItems.AsNoTracking()
+            .Where(q => q.Status == "queued" && (q.TargetLaneId != null || q.Stage == "deploy" && q.Role == "deployer")
+                && (taskId == null || q.TaskId == taskId) && (projectId == null || q.ProjectId == projectId)
+                && (taskIds == null || taskIds.Contains(q.TaskId))
+                && db.Tasks.Any(t => t.Id == q.TaskId && t.Status != WorkStatus.Done))
+            .Select(q => new { q.TaskId, q.Stage, q.Role, q.TargetMachineId, q.TargetLaneId }).ToListAsync(ct);
+        if (waiting.Count == 0) return decisions;
+        var lanes = await heartbeats.LiveLanesAsync(db, now, ct);
+        var hasDeployer = lanes.Any(l => string.Equals(l.Role, "deployer", StringComparison.OrdinalIgnoreCase));
+        foreach (var item in waiting)
+        {
+            List<string> warnings = [];
+            if (!string.IsNullOrWhiteSpace(item.TargetLaneId) && !lanes.Any(l =>
+                (string.IsNullOrWhiteSpace(item.TargetMachineId) || l.MachineId.Equals(item.TargetMachineId, StringComparison.OrdinalIgnoreCase))
+                && l.Name.Equals(item.TargetLaneId, StringComparison.OrdinalIgnoreCase)))
+                warnings.Add($"Pinned to lane {item.TargetLaneId}, which no longer exists. Unpin or reassign.");
+            if (!hasDeployer && item.Stage == "deploy" && item.Role == "deployer")
+                warnings.Add("No lane has the deployer role");
+            if (warnings.Count == 0) continue;
+            var decision = decisions.GetValueOrDefault(item.TaskId)
+                ?? new FleetDecision(item.Stage, FleetActor.Owner, null, null, null, null);
+            decisions[item.TaskId] = decision with { Actor = FleetActor.Owner, BotActivity = null, QueueWarning = string.Join(" ", warnings) };
+        }
+        return decisions;
     }
 }
 
