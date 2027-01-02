@@ -59,7 +59,14 @@ public sealed class FleetWorkQueueStore(
         if (reason is { } why)
             return view with { DispatchReason = why.Code, DispatchReasonText = why.Text };
         if (view.BuildCapped) return view;
-        return view with { DispatchReasonText = FleetQueueReasons.WaitingForRunner(waiting[0]) };
+        var first = waiting[0];
+        var decision = (await FleetDecision.ReadAsync(db, services?.GetService<GitHubReadCache>(), ct, first.TaskId))
+            .GetValueOrDefault(first.TaskId);
+        if (decision?.StuckReason is { } stuck)
+            return view with { DispatchReasonText = $"Card #{first.TaskId} is stuck. {stuck}" };
+        if (decision?.Attention is { } attention)
+            return view with { DispatchReasonText = $"Card #{first.TaskId} · {attention}" };
+        return view with { DispatchReasonText = FleetQueueReasons.WaitingForRunner(first) };
     }
 
     private async Task<(string Code, string Text)?> WorkerWaitReasonAsync(

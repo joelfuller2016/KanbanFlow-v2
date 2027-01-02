@@ -52,7 +52,7 @@ public sealed partial class FleetHandoffPipelineService(
     FleetLeaseStore leases,
     ITaskService tasks,
     TimeProvider clock,
-    FleetCardEventStore events)
+    FleetCardEventStore events, GitHubReadCache? github = null)
 {
     public const double DiskLowFreeGiB = 5;
 
@@ -355,8 +355,11 @@ public sealed partial class FleetHandoffPipelineService(
     {
         ArgumentNullException.ThrowIfNull(write);
         await using var db = await factory.CreateDbContextAsync(ct);
+        // Serialize the decision with GitHub sync so closure cannot race the approval write.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var pipeline = await ApproveDeployInContextAsync(db, taskId, write, ct);
         await db.SaveChangesWithAuditAsync(pipeline.DeployApprovedBy!, ct);
+        await transaction.CommitAsync(ct);
         return ToPipeline(pipeline);
     }
 
@@ -371,6 +374,9 @@ public sealed partial class FleetHandoffPipelineService(
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
         if (!string.Equals(pipeline.Stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
             throw new ValidationException("Deploy can be approved only while the card is in the deploy stage.");
+        var decision = (await FleetDecision.ReadAsync(db, github, ct, taskId)).GetValueOrDefault(taskId);
+        if (decision == null || decision.StuckReason != null)
+            throw new ValidationException(decision?.StuckReason ?? "This card is no longer awaiting deployment.");
         pipeline.DeployApproved = true;
         pipeline.DeployApprovedBy = actor;
         pipeline.DeployApprovedAt = clock.GetUtcNow().UtcDateTime;

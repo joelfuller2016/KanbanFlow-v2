@@ -83,6 +83,7 @@ public sealed class NeedsYouTests : IDisposable
         var review = Card(WorkStatus.Review, 5, new Feature { Name = "UI", Project = new Project { Name = "Other" } });
         review.Attachments.Add(new TaskAttachment { SourceUrl = Pr });
         var deploy = Card(WorkStatus.Review);
+        deploy.Attachments.Add(new TaskAttachment { SourceUrl = "https://github.com/org/repo/pull/738" });
         db.FleetCardPipelines.Add(new() { TaskId = deploy.Id, ProjectId = feature.ProjectId, Stage = "deploy", UpdatedAt = Now.AddHours(-7) });
         var qa = Card(WorkStatus.Review);
         qa.Attachments.Add(new TaskAttachment { SourceUrl = Pr });
@@ -99,6 +100,27 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal(Pr, inbox.Items[3].ActionUrl);
         Assert.Equal(Now.AddHours(-2), inbox.Items[1].Since);
         Assert.Equal(DateTimeKind.Utc, inbox.Items[1].Since.Kind);
+    }
+
+    [Fact]
+    public async Task DeployApprovalLeavesFormalReviewPending()
+    {
+        var card = Card(WorkStatus.Review);
+        card.Attachments.Add(new() { SourceUrl = Pr });
+        var pipeline = new FleetCardPipeline { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "deploy",
+            ReviewRecorded = true, ReviewVerdict = FleetReviewVerdicts.Automated };
+        db.FleetCardPipelines.Add(pipeline);
+        var deploy = Assert.Single((await Read()).Items);
+        Assert.Equal("deploy", deploy.ReasonKind);
+        Assert.Contains("Formal review", deploy.Reason);
+        Assert.Equal("approve", (await FleetDecision.ReadAsync(db, null, default))[card.Id].Primary);
+
+        pipeline.DeployApproved = true;
+        var reminder = Assert.Single((await Read()).Items);
+        Assert.True(reminder.IsPullReview);
+        Assert.Equal(Pr, reminder.ActionUrl);
+        pipeline.ReviewVerdict = FleetReviewVerdicts.Approved;
+        Assert.Empty((await Read()).Items);
     }
 
     [Fact]
@@ -138,7 +160,7 @@ public sealed class NeedsYouTests : IDisposable
             db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Review,
                 Actor = "Joel", Message = "Approved", CreatedAt = pipeline.UpdatedAt });
             var packet = new FleetTaskHandoff { TaskId = card.Id, AgentName = "agent", Summary = "New",
-                PrUrl = newer, CreatedAt = Now };
+                Packet = true, PrUrl = newer, CreatedAt = Now };
             db.FleetTaskHandoffs.Add(packet);
             db.SaveChanges();
             pipeline.LastHandoffId = packet.Id;
@@ -165,6 +187,27 @@ public sealed class NeedsYouTests : IDisposable
         db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Deployed,
             Message = "Deployed", Actor = "worker", CreatedAt = Now });
         Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task CachedClosureBlocksDeployWithoutAnotherFetch()
+    {
+        var card = Card(WorkStatus.Review);
+        var url = "https://github.com/example/repo/pull/13";
+        card.Attachments.Add(new TaskAttachment { SourceUrl = url });
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "deploy" });
+        db.SaveChanges();
+        var client = new FakeGitHub();
+        using var logs = LoggerFactory.Create(_ => { });
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), new Clock(),
+            logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
+        await cache.GetPullAsync("example", "repo", 13, default);
+        var before = client.Calls;
+        var inbox = await new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache).GetAsync();
+        var item = Assert.Single(inbox.Items);
+        Assert.Equal("stuck", item.ReasonKind);
+        Assert.Contains("PR #13 was closed without merging", item.Reason);
+        Assert.Equal(before, client.Calls);
     }
 
     [Fact]
@@ -600,6 +643,7 @@ public sealed class NeedsYouTests : IDisposable
         var review = Card(WorkStatus.Review);
         review.Comments.Add(new() { Type = CommentType.Verification, Text = "Human acceptance is pending.", CreatedAt = Now.AddHours(-5) });
         var deploy = Card(WorkStatus.Review);
+        deploy.Attachments.Add(new TaskAttachment { SourceUrl = "https://github.com/org/repo/pull/738" });
         db.FleetCardPipelines.Add(new() { TaskId = deploy.Id, ProjectId = feature.ProjectId, Stage = "deploy", UpdatedAt = Now.AddHours(-1) });
         var stuck = Card();
         stuck.LeaseExpiresAt = Now;

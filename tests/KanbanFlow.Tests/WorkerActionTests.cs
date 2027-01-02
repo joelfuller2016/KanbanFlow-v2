@@ -1,5 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using KanbanFlow.Components.Shared;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 
@@ -29,6 +35,161 @@ public sealed partial class FleetHandoffPipelineTests
             Assert.Equal(primary, actions.SingleOrDefault(a => a.Primary)?.Id);
             Assert.All(actions, a => Assert.Equal(a.Id is "top" or "up" or "down" or "remove", a.Undo));
         }
+    }
+
+    [Theory]
+    [InlineData("Review", "review", "Read-only")]
+    [InlineData("Awaiting deploy", "evidence", "Read-only")]
+    [InlineData("Stalled", "log", "Read-only")]
+    [InlineData("Queued", "remove", "Undo available")]
+    [InlineData("Awaiting deploy", "approve", "Can't be undone")]
+    public void WorkerConsequence(string state, string id, string expected)
+    {
+        var action = WorkerActionRegistry.For(state, 1, 3, true, "https://github.com/example/repo/pull/738", "PROD")
+            .Single(a => a.Id == id);
+        Assert.Equal(expected, action.ConsequenceLabel);
+    }
+
+    [Fact]
+    public async Task RunnerReplacementPullNeedsReviewDespiteApprovedNonPacketHandoff()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using var db = factory.CreateDbContext();
+        const string original = "https://github.com/example/repo/pull/12";
+        const string replacement = "https://github.com/example/repo/pull/13";
+        var now = DateTime.UtcNow;
+        db.Tasks.Single(t => t.Id == id).Status = WorkStatus.Review;
+        db.FleetTaskHandoffs.Add(new() { TaskId = id, AgentName = "worker", Summary = "PR",
+            Packet = false, PrUrl = original, CreatedAt = now.AddHours(-2) });
+        db.FleetCardPipelines.Add(new() { TaskId = id, ProjectId = project, Stage = "review",
+            ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "Joel", UpdatedAt = now.AddHours(-1) });
+        await db.SaveChangesWithAuditAsync("owner");
+        await using var scope = app.Services.CreateAsyncScope();
+        var workers = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
+        Assert.Null((await workers.GetAsync(id)).Primary);
+
+        await scope.ServiceProvider.GetRequiredService<FleetCardEventStore>().PostUpdateAsync(id,
+            new("dev-1", null, "runner", "Replacement PR opened", PrUrl: replacement));
+        Assert.Equal(replacement, await FleetPullLink.GetLinkedPrUrlAsync(db, id, default));
+        var controls = await workers.GetAsync(id);
+        Assert.Equal(replacement, controls.Work?.Decision?.PrUrl);
+        Assert.Equal("Review PR", controls.Primary?.Label);
+        Assert.Equal(replacement, controls.Primary?.Link);
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        Assert.Equal(replacement, Assert.Single((await inbox.GetAsync()).Items).ActionUrl);
+    }
+
+    [Fact]
+    public void CachedMergedPullIsDistinctFromClosed()
+    {
+        Assert.Equal("merged", GitHubReadCache.ParsePull("""{"number":738,"state":"closed","merged":true}""").State);
+        Assert.Equal("closed", GitHubReadCache.ParsePull("""{"number":738,"state":"closed","merged":false}""").State);
+    }
+
+    private sealed class StaticJs : IJSRuntime
+    {
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new NotSupportedException();
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken token, object?[]? args) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData("closed", false, "closed without merging")]
+    [InlineData(null, false, "No pull request is linked")]
+    [InlineData("merged", true, "merged")]
+    [InlineData("open", true, "open")]
+    public async Task DeployDecisionAcrossSurfaces(string? state, bool allowed, string expected)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.FleetCardPipelines.Add(new()
+            {
+                TaskId = id, ProjectId = project, Stage = "deploy", QaPassed = true,
+                GitHubPrUrl = state == null ? null : "https://github.com/example/repo/pull/738", GitHubPrState = state
+            });
+            await db.SaveChangesWithAuditAsync("owner");
+        }
+        using var client = Client(app);
+        var view = await Controls(client, id);
+        Assert.Equal(allowed, view.YourTurn);
+        Assert.Equal(allowed, view.Actions.Any(a => a.Id == "approve"));
+        await using var scope = app.Services.CreateAsyncScope();
+        var controls = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton(controls)
+            .AddSingleton<IJSRuntime>(new StaticJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        foreach (var surface in new[] { "header", "face", "menu" })
+        {
+            var html = await renderer.Dispatcher.InvokeAsync(async () =>
+                (await renderer.RenderComponentAsync<WorkerBar>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["TaskId"] = id, ["Surface"] = surface }))).ToHtmlString());
+            Assert.Contains(expected, html);
+            Assert.Equal(allowed, html.Contains("Approve deploy"));
+        }
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        var item = Assert.Single((await inbox.GetAsync()).Items, i => i.TaskId == id);
+        Assert.Equal(allowed ? "deploy" : "stuck", item.ReasonKind);
+        Assert.Contains(expected, item.Reason);
+        if (!allowed)
+        {
+            var action = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/approve", new WorkerCommand(view.Version, OwnerApproved: true));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, action.StatusCode);
+            Assert.Contains(expected, await action.Content.ReadAsStringAsync());
+        }
+        var response = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/approve-deploy", new { actor = "owner", ownerApproved = true });
+        Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        if (!allowed) Assert.Contains(expected, await response.Content.ReadAsStringAsync());
+        await using var check = factory.CreateDbContext();
+        Assert.Equal(allowed, check.FleetCardPipelines.Single(p => p.TaskId == id).DeployApproved);
+    }
+
+    [Fact]
+    public async Task FailedQaQueuedForReviewHasOneBotTurn()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, project, id, "review");
+        await using (var db = factory.CreateDbContext())
+        {
+            db.FleetCardPipelines.Single(p => p.TaskId == id).QaPassed = false;
+            await db.SaveChangesWithAuditAsync("owner");
+        }
+        await using var scope = app.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var controls = await provider.GetRequiredService<WorkerActionService>().GetAsync(id);
+        var detail = await provider.GetRequiredService<FleetCardEventStore>().GetBoardAsync(id);
+        var board = (await ActivatorUtilities.CreateInstance<FleetCardStatusService>(provider).ListAsync(project))[id];
+        var decision = Assert.IsType<FleetDecision>(detail.Work?.Decision);
+        Assert.Equal(FleetActor.Bot, decision.Actor);
+        Assert.Equal("QA failed on TEST.", decision.StuckReason);
+        Assert.Equal(decision, controls.Work?.Decision);
+        Assert.Equal(decision, board.Work?.Decision);
+        Assert.Contains(decision.StuckReason!, detail.Work!.Next);
+        Assert.False(controls.YourTurn);
+        Assert.False(WorkerActionRegistry.ShowOnBoard(decision));
+        var journey = FleetCardJourney.ForCard(WorkStatus.Review, board, null, true);
+        Assert.Equal("stuck", journey.Status);
+        Assert.Contains(decision.StuckReason!, journey.Text);
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        var map = await new FleetStuckCache(TimeProvider.System).GetAsync(inbox, default);
+        Assert.Equal(decision.StuckReason, map[id].Reason);
+        var queue = await provider.GetRequiredService<FleetWorkQueueStore>().GetAsync(project);
+        await using var check = factory.CreateDbContext();
+        var model = FleetBoardComposer.Build(new(check.Projects.Single(p => p.Id == project),
+            [check.Tasks.Single(t => t.Id == id)], [], [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(),
+            [], null, DateTime.UtcNow, Dispatches: queue.Items)
+        {
+            Decisions = new Dictionary<int, FleetDecision> { [id] = decision }
+        });
+        Assert.Equal(1, model.NeedsYouCount);
+        Assert.Equal(decision.StuckReason, Assert.Single(model.Columns.SelectMany(c => c.Tiles)).StatusLine);
     }
 
     [Fact]
@@ -242,7 +403,7 @@ public sealed partial class FleetHandoffPipelineTests
     [Theory]
     [InlineData("review")]
     [InlineData("deploy")]
-    public async Task WorkerOwnerTurn(string stage)
+    public async Task QueuedReviewBelongsToBotAndDeployToOwner(string stage)
     {
         using var factory = new SqliteFileTestFactory();
         var (project, id) = await SeedAsync(factory);
@@ -251,14 +412,17 @@ public sealed partial class FleetHandoffPipelineTests
         using var client = Client(app);
         await AdvanceToAsync(client, project, id, stage);
         var view = await Controls(client, id);
-        Assert.True(view.YourTurn);
         Assert.NotNull(view.PrUrl);
-        if (stage == "deploy")
+        if (stage == "review")
         {
-            await Act(client, id, "evidence");
-            var rejected = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/approve", new WorkerCommand(view.Version));
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+            Assert.False(view.YourTurn);
+            Assert.Equal("Queued", view.State);
+            return;
         }
+        Assert.True(view.YourTurn);
+        await Act(client, id, "evidence");
+        var rejected = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/approve", new WorkerCommand(view.Version));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
         await Act(client, id, view.Primary!.Id);
     }
 

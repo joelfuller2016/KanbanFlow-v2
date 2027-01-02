@@ -21,7 +21,7 @@ public sealed record WorkerLane(string MachineId, string Name, bool Busy, string
 
 public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
     FleetWorkQueueStore queue, FleetHandoffPipelineService pipeline, FleetPhaseEventStore phases,
-    FleetHeartbeatStore beats, FleetAssignmentStore assignments, ClaimTtlSetting ttl)
+    FleetHeartbeatStore beats, FleetAssignmentStore assignments, ClaimTtlSetting ttl, GitHubReadCache? github = null)
 {
     private const string Owner = "owner";
     private sealed record UndoData(int ItemId, int Index, string Version);
@@ -67,16 +67,16 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
         var work = FleetStageState.Resolve(done ? "done" : row?.Stage,
             FleetWorkQueueStatuses.IsActive(item?.Status) ? item!.Stage : null, done ? "done" : item?.Status,
             lease?.LaneId, lease?.MachineId, lane?.Phase);
-        var approvalSatisfied = row?.DeployApproved == true || (work?.Stage == "deploy" &&
-            await db.Projects.AnyAsync(p => p.Id == project && p.FleetMergedIsEnough, ct));
+        if (work != null && row != null)
+            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, id)).GetValueOrDefault(id) };
         var holder = ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, ttl.Value) ? null : task.ClaimedBy;
-        var state = WorkerActionRegistry.State(work, approvalSatisfied, task.WorkerBlocked, lane, holder);
+        var state = WorkerActionRegistry.State(work, task.WorkerBlocked, lane, holder);
         var stage = work?.Stage ?? row?.Stage ?? item?.Stage ?? "build";
         var requiredRole = item?.Stage == stage ? item.Role : FleetPipelineStages.RoleFor(stage);
         var brief = await db.FleetCardBriefs.SingleOrDefaultAsync(b => b.TaskId == id, ct);
         var ready = stage != "build" || brief != null && !new[] { brief.Goal, brief.FilesToTouch, brief.TestPlan, brief.DoneWhen }
             .Any(string.IsNullOrWhiteSpace);
-        var pr = await FleetPullLink.GetLinkedPrUrlAsync(db, id, ct) ?? row?.GitHubPrUrl;
+        var pr = work?.Decision?.PrUrl ?? (done ? row?.GitHubPrUrl : null);
         if (!Uri.TryCreate(pr, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) pr = null;
         var commit = await db.FleetCardEvents.Where(e => e.TaskId == id && e.Kind == FleetCardEventKinds.Commit)
             .MaxAsync(e => (DateTime?)e.CreatedAt, ct);
@@ -94,7 +94,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
         var version = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             id, project, state, stage, requiredRole, environment, task.Status, task.ClaimedBy, task.ClaimedAt, task.WorkerBlocked,
-            Lease = lease?.Id, lease?.AcquiredAt, lane?.Phase, row?.UpdatedAt, pr, checks, commit,
+            Lease = lease?.Id, lease?.AcquiredAt, lane?.Phase, row?.UpdatedAt, work?.Decision, pr, checks, commit,
             item?.DispatchedLeaseId, item?.TargetMachineId, item?.TargetLaneId,
             Item = item?.Id, QueueStatus = item?.Status, QueueUpdate = item?.UpdatedAt.Ticks, Brief = brief?.UpdatedAt,
             Order = item?.Status is "queued" or "removed" ? order.Select(i => i.Id) : null
@@ -120,6 +120,8 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
         var view = s.Controls;
         var now = clock.GetUtcNow().UtcDateTime;
         WorkerResult Stale() => new($"Card #{id} moved to {view.State}. Refreshed.", true);
+        if (action == "approve" && view.Work?.Decision is { DeployBlocked: true, StuckReason: { } blocked })
+            throw new ValidationException(blocked);
         if (request.Version != view.Version) return Stale();
         var choice = view.Actions.SingleOrDefault(a => a.Id == action);
         if (action != "undo" && choice == null) throw new ValidationException("Action unavailable for this card.");

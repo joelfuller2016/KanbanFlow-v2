@@ -141,7 +141,10 @@ public sealed record FleetBoardInput(
     IReadOnlyDictionary<int, TaskReadinessResult>? Readiness,
     DateTime UtcNow,
     string OwnerName = "Joel",
-    IReadOnlyList<FleetWorkQueueItemView>? Dispatches = null);
+    IReadOnlyList<FleetWorkQueueItemView>? Dispatches = null)
+{
+    internal IReadOnlyDictionary<int, FleetDecision>? Decisions { get; init; }
+}
 
 /// <summary>Maps Fleet leases, card state and work previews onto the Rooms-style board.</summary>
 public static class FleetBoardComposer
@@ -163,6 +166,22 @@ public static class FleetBoardComposer
         var tiles = BuildTiles(input);
         var bots = BuildBots(input, tiles);
         tiles = PromoteRunningWork(input, tiles, bots);
+        if (input.Decisions != null)
+        {
+            for (var i = 0; i < tiles.Count; i++)
+            {
+                var tile = tiles[i];
+                if (tile.TaskId is not int id || !input.Decisions.TryGetValue(id, out var decision)) continue;
+                var reason = decision.Attention;
+                tiles[i] = tile with
+                {
+                    Column = decision.Stage == "deploy" ? FleetBoardColumn.Deploy : tile.Column,
+                    NeedsYou = reason != null || tile.NeedsYou,
+                    NeedsYouReason = reason ?? tile.NeedsYouReason,
+                    StatusLine = reason ?? tile.StatusLine
+                };
+            }
+        }
         bots = AttachBotCards(bots, tiles);
         var columns = BuildColumns(tiles);
         var org = BuildOrg(input, bots);

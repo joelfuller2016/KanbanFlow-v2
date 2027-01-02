@@ -133,7 +133,7 @@
             <section class="task-detail-details-section" data-testid="task-detail-details-section" aria-label="Task properties">
                 <div class="task-detail-summary-bar">
                     <div class="task-detail-summary-chips">
-                        <span class="@GetStatusBadgeClass(Task.Status)" data-testid="task-detail-status-pill" data-status="@Task.Status" @key="Task.Status">@GetStatusDisplayName(Task.Status)</span>
+                        <span class="@GetStatusBadgeClass(Task.Status)" data-testid="task-detail-status-pill" data-status="@Task.Status" @key="Task.Status">@(fleetBoard?.TaskId == Task.Id && fleetBoard.Work?.Stage == "deploy" ? "Deploy" : GetStatusDisplayName(Task.Status))</span>
                         <span class="@GetPriorityBadgeClass(Task.Priority)" data-testid="task-detail-priority-pill">@Task.Priority</span>
                         @if (!string.IsNullOrWhiteSpace(Task.CardType))
                         {

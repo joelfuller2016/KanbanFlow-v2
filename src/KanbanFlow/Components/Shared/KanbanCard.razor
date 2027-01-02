@@ -211,7 +211,7 @@
                     data-testid="board-card-@Task.Id-fleet-status"
                     @onclick="OpenFleetStatus"
                     @onclick:stopPropagation="true">@chip</button>
-            @if (WorkerActionRegistry.IsOwnerTurn(WorkerActionRegistry.State(work, evidence?.DeployApproved == true, Task.WorkerBlocked, holder: Task.ClaimedBy)))
+            @if (WorkerActionRegistry.ShowOnBoard(work?.Decision))
             {
                 <WorkerBar @key="Task.Id" TaskId="Task.Id" Surface="face" RefreshKey="FleetStatus" OnChanged="OnWorkerChanged" />
             }

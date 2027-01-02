@@ -38,7 +38,7 @@
                     <span>@(lane.Card is { } card ? $"#{card.Id} · {card.Name}" : lane.Reference ?? "—")</span>
                     <span>@lane.Phase · @PhaseAge(lane)</span>
                     @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
-                    @if (lane.StuckCard is { } stuck) { <span class="problem">Stuck #@stuck.TaskId</span> }
+                    @if (lane.StuckCard is { } stuck) { <span class="problem">Stuck #@stuck.TaskId · @stuck.Reason</span> }
                 </button>
             }
         </section>
@@ -132,7 +132,7 @@
                                             title="@($"{lane.Provider} · {lane.Name} · {lane.Card?.Name} · {lane.Problem}")"
                                             id="@TileId(key)" @onclick="() => OnLane.InvokeAsync(key)">
                                         <span aria-label="@lane.Provider">@BotIcon(lane)</span>
-                                        @(lane.StuckCard is { } stuck ? $"Stuck #{stuck.TaskId}" : $"#{lane.Card!.Id}")
+                                        @(lane.StuckCard is { } stuck ? $"Stuck #{stuck.TaskId} · {stuck.Reason}" : $"#{lane.Card!.Id}")
                                     </button>
                                 }
                                 @if (cards.Length > 4)
