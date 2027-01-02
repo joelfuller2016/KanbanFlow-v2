@@ -270,6 +270,28 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Contains(expected, item.Reason);
     }
 
+    [Theory]
+    [InlineData("build", FleetCardEventKinds.Status)]
+    [InlineData("review", FleetCardEventKinds.Qa)]
+    public async Task NewReportSupersedesRetainedHumanQaFindingsUnlessBlocked(string stage, string kind)
+    {
+        var card = Card();
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = stage,
+            QaPassed = false, QaFindings = "Worker gave up. A human must QA this card.", UpdatedAt = Now });
+        db.FleetWorkQueueItems.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = stage,
+            Status = "queued", QueuedBy = "owner", Position = 1 });
+        Assert.Contains("human must QA", Assert.Single((await Read()).Items).Reason);
+
+        db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = kind, Actor = "replacement",
+            Message = "Reworking the failing test.", CreatedAt = Now.AddMinutes(1) });
+        Assert.Empty((await Read()).Items);
+        Assert.Equal(FleetActor.Bot, (await FleetDecision.ReadAsync(db, null, default))[card.Id].Actor);
+
+        card.WorkerBlocked = true;
+        await db.SaveChangesAsync();
+        Assert.Equal(FleetActor.Owner, (await FleetDecision.ReadAsync(db, null, default))[card.Id].Actor);
+    }
+
     [Fact]
     public async Task OnlyLiveLanesOnTheTargetMachineResolvePinsAndDeployNeedsALiveRole()
     {
@@ -278,7 +300,10 @@ public sealed class NeedsYouTests : IDisposable
         var inbox = new NeedsYouService(factory, clock, new ConfigurationManager(), heartbeats: beats);
         var build = Card();
         var deploy = Card();
+        var vm = Card();
         db.FleetWorkQueueItems.AddRange(
+            new FleetWorkQueueItem { TaskId = vm.Id, ProjectId = feature.ProjectId, Status = "queued",
+                QueuedBy = "owner", TargetMachineId = "vm:Runner", TargetLaneId = "VmLane", Position = 3 },
             new FleetWorkQueueItem { TaskId = build.Id, ProjectId = feature.ProjectId, Status = "queued",
                 QueuedBy = "owner", TargetMachineId = "pc:Desk", TargetLaneId = "Old", Position = 1 },
             new FleetWorkQueueItem { TaskId = deploy.Id, ProjectId = feature.ProjectId, Status = "queued",
@@ -291,6 +316,7 @@ public sealed class NeedsYouTests : IDisposable
                 new[] { new { laneId = "old", state = "working", role } })), default);
         await Report("Other", "dev");
         var items = (await inbox.GetAsync()).Items.ToDictionary(i => i.TaskId);
+        Assert.DoesNotContain(vm.Id, items.Keys);
         Assert.Equal("Pinned to lane Old, which no longer exists. Unpin or reassign.", items[build.Id].Reason);
         Assert.EndsWith("#worker-bar", items[build.Id].ActionUrl);
         Assert.Contains("No lane has the deployer role", items[deploy.Id].Reason);

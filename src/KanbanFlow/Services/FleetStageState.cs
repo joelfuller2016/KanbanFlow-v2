@@ -149,7 +149,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                     _ => cache?.LastKnownPullState(link) ?? (kind == FleetCardEventKinds.PrOpened ? "open" : null)
                 };
             }
-            var humanQa = r.WorkerBlocked || RequestsHumanQa(r.QaFindings) || RequestsHumanQa(r.LastReport);
+            // RecordQaAsync includes the findings in the QA event. Use retained findings only without a report.
+            var humanQa = r.WorkerBlocked || RequestsHumanQa(r.LastReport ?? r.QaFindings);
             var formal = (r.Stage == "deploy" || r.Stage == "qa" && r.ReviewRecorded)
                 && !FleetHandoffPipelineGates.HasReviewApproval(r.ReviewRecorded, r.ReviewVerdict);
             var decision = Decide(r.Stage, r.Queued || r.Lease != null, r.Approved, r.QaPassed, r.QaEnvironment,
@@ -177,7 +178,10 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
         foreach (var item in waiting)
         {
             List<string> warnings = [];
-            if (!string.IsNullOrWhiteSpace(item.TargetLaneId) && !lanes.Any(l =>
+            // PC heartbeats cannot establish whether a VM lane exists.
+            if (!string.IsNullOrWhiteSpace(item.TargetLaneId)
+                && item.TargetMachineId?.StartsWith("vm:", StringComparison.OrdinalIgnoreCase) != true
+                && !lanes.Any(l =>
                 (string.IsNullOrWhiteSpace(item.TargetMachineId) || l.MachineId.Equals(item.TargetMachineId, StringComparison.OrdinalIgnoreCase))
                 && l.Name.Equals(item.TargetLaneId, StringComparison.OrdinalIgnoreCase)))
                 warnings.Add($"Pinned to lane {item.TargetLaneId}, which no longer exists. Unpin or reassign.");

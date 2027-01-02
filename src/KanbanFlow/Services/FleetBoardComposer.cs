@@ -182,8 +182,8 @@ public static class FleetBoardComposer
                         "deploy" => FleetBoardColumn.Deploy,
                         _ => tile.Column
                     },
-                    NeedsYou = decision.Actor == FleetActor.Owner,
-                    NeedsYouReason = reason,
+                    NeedsYou = reason != null || tile.NeedsYou,
+                    NeedsYouReason = reason ?? tile.NeedsYouReason,
                     StatusLine = decision.Next ?? tile.StatusLine
                 };
             }
