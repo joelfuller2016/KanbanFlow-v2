@@ -32,7 +32,7 @@
             <button type="button" class="btn btn-sm btn-primary" data-testid="fleet-brief-save" @onclick="SaveAsync">Save brief</button>
             @if (pipeline?.Stage == "deploy" && pipeline.DeployApproved == false)
             {
-                <button type="button" class="btn btn-sm btn-warning ms-2" data-testid="fleet-approve-deploy" @onclick="ApproveDeployAsync">Approve deploy</button>
+                <button type="button" class="btn btn-sm btn-warning ms-2" id="deploy-approval" data-testid="fleet-approve-deploy" @onclick="ApproveDeployAsync">Approve deploy</button>
             }
             <FleetHandoffPacketView TaskId="TaskId" />
         </div>
