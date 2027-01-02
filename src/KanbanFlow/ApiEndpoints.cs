@@ -2866,6 +2866,9 @@ public static class ApiEndpoints
             return Results.Ok(tasks.Select(MapTaskSummary));
         });
 
+        app.MapGet("/api/tasks/search", (string? q, AppDbContext db, CancellationToken ct) =>
+            CardSearch.FindAsync(db, q, null, ct));
+
         // GET /api/tasks — cross-project and per-project filterable task query with rollups (for UI, AI, & Fleet)
         app.MapGet("/api/tasks", async (
             HttpContext http,

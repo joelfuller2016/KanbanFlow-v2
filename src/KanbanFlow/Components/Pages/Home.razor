@@ -63,17 +63,17 @@ else
                 </span>
                 <input type="search"
                        class="form-control"
-                       aria-label="Search projects"
-                       placeholder="Search projects, organizations, repos..."
+                       aria-label="Search projects and cards by number or title"
+                       placeholder="Search projects, cards, organizations, repos..."
                        data-testid="home-project-search"
                        @bind="searchQuery"
                        @bind:event="oninput"
-                       @bind:after="RecomputePortfolioView" />
+                       @bind:after="SearchAsync" />
                 @if (!string.IsNullOrWhiteSpace(searchQuery))
                 {
                     <button type="button"
                             class="btn btn-outline-secondary"
-                            aria-label="Clear project search"
+                            aria-label="Clear search"
                             data-testid="home-project-search-clear"
                             @onclick="ClearSearch">
                         ×
@@ -138,10 +138,26 @@ else
         }
     </div>
 
-    @if (filteredProjects.Count == 0)
+    @if (cardMatches.Count > 0)
+    {
+        <section class="mb-3" aria-label="Matching cards">
+            <h2 class="h5">Cards</h2>
+            <div class="list-group">
+                @foreach (var card in cardMatches)
+                {
+                    <a class="list-group-item list-group-item-action" @key="card.Id"
+                       href="/project/@(card.ProjectId)?task=@card.Id">
+                        #@card.Id @card.Title
+                        <span class="d-block small text-muted">@card.ProjectName · @card.Column</span>
+                    </a>
+                }
+            </div>
+        </section>
+    }
+    @if (filteredProjects.Count == 0 && cardMatches.Count == 0 && pendingSearch is null)
     {
         <div class="text-center py-5 border rounded bg-body-tertiary" data-testid="home-filter-empty">
-            <h5 class="text-muted mb-2">No matching projects</h5>
+            <h5 class="text-muted mb-2">No matching projects or cards</h5>
             <p class="text-muted small mb-3">Try adjusting your search or organization filter.</p>
             <button type="button" class="btn btn-sm btn-outline-primary" data-testid="home-clear-filters" @onclick="ClearAllFilters">
                 Clear filters
@@ -602,6 +618,8 @@ else
 
     // ── Portfolio filter & grouping state ──
     private string searchQuery = string.Empty;
+    private List<CardMatch> cardMatches = [];
+    private CancellationTokenSource? pendingSearch;
     private string? selectedCompany;
     private bool groupByCompany = true;
     private HashSet<string> collapsedCompanies = new(StringComparer.OrdinalIgnoreCase);
@@ -729,11 +747,44 @@ else
                 .Select(s => ToCard(s, nowUtc))
                 .ToList();
 
-            RecomputePortfolioView();
+            await SearchAsync();
         }
         catch (OperationCanceledException)
         {
             // Component disposed during load — leave current view intact.
+        }
+    }
+
+    private IEnumerable<HomeProjectCard> OrganizationProjects()
+    {
+        if (selectedCompany is null) return projects!;
+        return projects!.Where(p => selectedCompany.Length == 0
+            ? string.IsNullOrWhiteSpace(p.Company)
+            : string.Equals(p.Company?.Trim(), selectedCompany, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task SearchAsync()
+    {
+        pendingSearch?.Cancel();
+        pendingSearch = null;
+        cardMatches = [];
+        RecomputePortfolioView();
+        if (string.IsNullOrWhiteSpace(searchQuery)) return;
+
+        using var search = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        pendingSearch = search;
+        try
+        {
+            await Task.Delay(250, search.Token);
+            var ids = OrganizationProjects().Select(p => p.Id).ToArray();
+            await using var db = await DbFactory.CreateDbContextAsync(search.Token);
+            var matches = await CardSearch.FindAsync(db, searchQuery, ids, search.Token);
+            if (!search.IsCancellationRequested) cardMatches = matches;
+        }
+        catch (OperationCanceledException) when (search.IsCancellationRequested) { }
+        finally
+        {
+            if (pendingSearch == search) pendingSearch = null;
         }
     }
 
@@ -766,18 +817,7 @@ else
                 selectedCompany = null;
         }
 
-        IEnumerable<HomeProjectCard> query = projects;
-        if (selectedCompany is not null)
-        {
-            if (selectedCompany.Length == 0)
-            {
-                query = query.Where(static p => string.IsNullOrWhiteSpace(p.Company));
-            }
-            else
-            {
-                query = query.Where(p => string.Equals(p.Company?.Trim(), selectedCompany, StringComparison.OrdinalIgnoreCase));
-            }
-        }
+        var query = OrganizationProjects();
 
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
@@ -811,23 +851,23 @@ else
         }
     }
 
-    private void SelectCompanyFilter(string? company)
+    private Task SelectCompanyFilter(string? company)
     {
         selectedCompany = company;
-        RecomputePortfolioView();
+        return SearchAsync();
     }
 
-    private void ClearSearch()
+    private Task ClearSearch()
     {
         searchQuery = string.Empty;
-        RecomputePortfolioView();
+        return SearchAsync();
     }
 
-    private void ClearAllFilters()
+    private Task ClearAllFilters()
     {
         searchQuery = string.Empty;
         selectedCompany = null;
-        RecomputePortfolioView();
+        return SearchAsync();
     }
 
     private async Task ToggleGroupByCompanyAsync()

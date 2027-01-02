@@ -1227,6 +1227,7 @@ else
 
 <KanbanFlow.Components.Shared.TaskDetailPanel
     Task="selectedTask"
+    CheckSource="@(selectedTask?.Id == DeepLinkTaskId ? new Uri(Nav.Uri).Fragment.TrimStart('#') : null)"
     Project="project"
     Features="project?.Features?.ToList()"
     AllProjectTasks="allTasks"

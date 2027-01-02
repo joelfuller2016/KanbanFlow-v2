@@ -58,10 +58,15 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 ReviewAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Review)
                     .Max(e => (DateTime?)e.CreatedAt),
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
+                QaAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Qa)
+                    .Max(e => (DateTime?)e.CreatedAt),
+                DeployedAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Deployed)
+                    .Max(e => (DateTime?)e.CreatedAt),
+                p.QaEnvironment, PacketId = (int?)packet.Id, PacketStage = packet.Stage,
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
-                    .Select(e => new { e.Id, e.Checks }).FirstOrDefault(),
+                    .Select(e => new { e.Id, e.Checks, e.CreatedAt }).FirstOrDefault(),
                 Mirror = (t.Description ?? "").Contains("**Open PR") ? t.Description : null,
                 Handoffs = db.FleetTaskHandoffs
                     .Where(h => h.TaskId == t.Id && h.PrUrl != null && h.PrUrl.Contains("/pull/"))
@@ -73,15 +78,18 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
-        var failedIds = cards.Where(c => FailedChecks(c.Evidence?.Checks)).Select(c => c.Evidence!.Id).ToArray();
-        var failures = await CurrentFailuresAsync(db, failedIds, ct);
+        var reports = cards.Where(c => c.Evidence != null)
+            .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
+        var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
+            (reports[c.Evidence.Id].Failure != null || Failed(c.Outcome) || Failed(c.PacketStatus)))
+            .Select(c => c.Evidence!.Id).ToArray(), ct);
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
         {
-            void Add(string kind, string reason, DateTime? since = null, string? pr = null) =>
+            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null) =>
                 items.Add(new(c.Id, c.ProjectId, c.ProjectName, c.Name, reason, kind,
                     DateTime.SpecifyKind(since ?? c.UpdatedAt, DateTimeKind.Utc),
-                    pr == null ? "Open card" : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}"));
+                    pr == null ? "Open card" : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}{source}"));
 
             // One row per card. A failure takes precedence over a pending approval.
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
@@ -91,7 +99,21 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
             var (pr, pull) = CurrentPull(candidates);
-            var failedEvidence = failures.Contains(c.Id);
+            var report = c.Evidence is { } evidence && current.Contains(evidence.Id) ? reports[evidence.Id] : default;
+            var packetFailure = Failed(c.Outcome) ? $"outcome '{c.Outcome}'"
+                : Failed(c.PacketStatus) ? $"status '{c.PacketStatus}'" : null;
+            var qaAt = c.QaAt ?? c.PipelineAt;
+            // Pipeline updates can be unrelated to QA. Prefer the event time, and only
+            // fall back to the pipeline timestamp while it is still on the QA stage.
+            var passedAt = new DateTime?[]
+            {
+                c.DeployedAt,
+                c.QaPassed == true ? c.QaAt ?? (c.Stage == FleetWorkQueueStages.Qa ? c.PipelineAt : null) : null,
+                packetFailure == null && (Passed(c.Outcome) || Passed(c.PacketStatus)) ? c.PacketAt : null,
+                report.Passed ? c.Evidence!.CreatedAt : null
+            }.Max();
+            bool Unresolved(DateTime? at) => passedAt == null || at >= passedAt;
+            static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
             bool HumanApproved(string selected)
             {
                 if (c.Reviewed != true || c.ReviewVerdict != FleetReviewVerdicts.Approved
@@ -103,15 +125,19 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .OrderByDescending(h => c.ReviewAt == null && h.Id == c.LastHandoffId)
                     .ThenByDescending(h => h.At).ThenByDescending(h => h.Id)
                     .Select(h => PrUrl(h.Url)).FirstOrDefault(url => url != null);
-                static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
                 return reviewed != null && PullPath(reviewed).Equals(PullPath(selected), StringComparison.OrdinalIgnoreCase);
             }
-            if (c.QaPassed == false)
-                Add(Stuck, "QA failed.", c.PipelineAt);
+            if (c.QaPassed == false && !(c.DeployedAt > qaAt))
+                Add(Stuck, $"QA failed on {c.QaEnvironment ?? "TEST"}.", qaAt);
             else if (pull is { State: "open" or "draft", Checks: "fail" })
-                Add(Stuck, "Pull request checks failed.", pr: pr);
-            else if (Failed(c.Outcome) || Failed(c.PacketStatus) || failedEvidence)
-                Add(Stuck, "Checks failed.", failedEvidence ? c.UpdatedAt : c.PacketAt);
+                Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
+                    pr: $"https://github.com{PullPath(pr!)}/checks");
+            else if (report.Failure is { } failure && Unresolved(c.Evidence!.CreatedAt)
+                && (packetFailure == null || c.Evidence.CreatedAt >= c.PacketAt))
+                Add(Stuck, $"Checks failed: evidence ‘{failure}’.", c.Evidence.CreatedAt, source: $"#evidence-{c.Evidence.Id}");
+            else if (packetFailure != null && Unresolved(c.PacketAt))
+                Add(Stuck, $"Checks failed: {c.PacketStage ?? "Fleet"} handoff #{c.PacketId} reported {packetFailure}.",
+                    c.PacketAt, source: $"#handoff-{c.PacketId}");
             else if (expiry <= now || (unclaimed && c.EndReason == "expired"))
                 Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired);
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
@@ -132,14 +158,14 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         return new(sorted, Kinds.ToDictionary(kind => kind, kind => sorted.Count(i => i.ReasonKind == kind)));
     }
 
-    private static async Task<HashSet<int>> CurrentFailuresAsync(AppDbContext db, Guid[] ids, CancellationToken ct)
+    private static async Task<HashSet<Guid>> CurrentReportsAsync(AppDbContext db, Guid[] ids, CancellationToken ct)
     {
         if (ids.Length == 0) return [];
         var evidence = await db.TaskEvidence.AsNoTracking().Include(e => e.WorkItem)
             .Where(e => ids.Contains(e.Id)).ToListAsync(ct);
         var snapshot = await WorkspaceService.TaskSnapshot.LoadAsync(db, evidence.Select(e => e.WorkItem.TaskItemId), ct);
         return evidence.Where(e => WorkspaceService.EvidenceMatches(e.WorkItem, e, snapshot.StateHash(e.WorkItem.TaskItemId)))
-            .Select(e => e.WorkItem.TaskItemId).ToHashSet();
+            .Select(e => e.Id).ToHashSet();
     }
 
     private (string? Url, GitHubPullStatus? Status) CurrentPull(IEnumerable<string> candidates)
@@ -153,12 +179,53 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         return (null, null);
     }
 
-    private static readonly Regex FailureReport = new(
-        @"\b(?:0+\s+failed\b|failed\s*:\s*0+\b|(?<failure>failed\b))",
+    private static readonly Regex Result = new(
+        @"\b(?:(?:no|zero|0+|not|never)\s+(?:(?:skipped|errors?)\s+(?:or|and)\s+|[\p{L}-]{1,24}\s+)?(?:failed|passed|succeeded)\b" +
+        @"|(?:failed|passed)\s*[:=]\s*0+\b|(?<failed>failed)\b|(?<passed>passed|succeeded)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    private static bool FailedChecks(string? checks) => Failed(checks) || checks != null &&
-        FailureReport.Matches(checks).Any(m => m.Groups["failure"].Success);
+    private static readonly Regex Conjunction = new(
+        @"^(?:but|and|then)\b\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Keep independent check results separate: "build failed; tests passed" is still a failure.
+    // A zero failure count alone is not proof that a run passed.
+    private static (string? Failure, bool Passed) ParseChecks(string checks)
+    {
+        if (Failed(checks)) return (checks.Trim(), false);
+        if (Passed(checks)) return (null, true);
+        var failures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var passed = false;
+        foreach (var part in checks.Split([";", "\n", "\r", ", ", ". "],
+            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var start = 0;
+            var previousName = "";
+            foreach (Match match in Result.Matches(part))
+            {
+                var subject = part[start..match.Index].Trim(' ', '\t', ':', '-');
+                var name = Conjunction.Replace(subject, "");
+                // A shorthand rerun ("build failed then passed") inherits the preceding subject.
+                if (name.Length == 0 && subject.Length > 0) name = previousName;
+                start = match.Index + match.Length;
+                previousName = name;
+                if (!match.Groups["failed"].Success && !match.Groups["passed"].Success) continue;
+                if (match.Groups["failed"].Success)
+                {
+                    failures[name] = part;
+                }
+                else
+                {
+                    // Equal summary counts ("1 failed, 1 passed") don't identify a rerun.
+                    if (name.Any(char.IsLetter)) failures.Remove(name);
+                    passed = true;
+                }
+            }
+        }
+        return (failures.Values.LastOrDefault(), passed && failures.Count == 0);
+    }
+
+    private static bool Passed(string? value) => value?.Trim().ToLowerInvariant() is
+        "pass" or "passed" or "success" or "succeeded" or "checks passed" or "qa passed" or "deployed";
 
     private static bool Failed(string? value) => value?.Trim().ToLowerInvariant() is
         "fail" or "failed" or "failure" or "error" or "checks failed" or "checks-failed" or "qa failed";
