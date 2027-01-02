@@ -200,11 +200,11 @@
                                           Description="@Task.Description"
                                           CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex"
                                           TestId="task-detail-github-link" />
-                        @if (Project is not null)
+                        @if (Project is not null && ProjectFinishPresentation.VisibleFinishRuleLabel(ProjectUsesFleet, Project.FleetMergedIsEnough) is { } finishRule)
                         {
                             <span class="badge text-bg-light border text-dark"
                                   title="How cards on this project finish"
-                                  data-testid="task-detail-finish-rule-pill">@ProjectFinishPresentation.FinishRuleLabel(Project.FleetMergedIsEnough)</span>
+                                  data-testid="task-detail-finish-rule-pill">@finishRule</span>
                         }
                         @if (!string.IsNullOrWhiteSpace(mergedPullLabel))
                         {
@@ -1534,6 +1534,8 @@
     [Parameter] public TaskItem? Task { get; set; }
     [Parameter] public string? CheckSource { get; set; }
     [Parameter] public Project? Project { get; set; }
+    /// <summary>True when the Fleet UI would treat this project as assigned to a PC.</summary>
+    [Parameter] public bool ProjectUsesFleet { get; set; }
     [Parameter] public List<Feature>? Features { get; set; }
     [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }
     [Parameter] public IReadOnlyList<ProjectDocument>? ProjectDocuments { get; set; }

@@ -92,6 +92,15 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     public static bool IsAssigned(FleetLiveMachine machine, int projectId) =>
         machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
 
+    /// <summary>
+    /// The Fleet UI treats a project as on the fleet when at least one PC assignment
+    /// can take work: enabled, with at least one lane. Same rule as
+    /// <see cref="IsAssigned"/> and the Fleet lane drawer.
+    /// A linked repository alone is GitHub sync, not fleet membership.
+    /// </summary>
+    public static bool ProjectUsesFleet(IEnumerable<FleetAssignment> assignments, int projectId) =>
+        assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
+
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
         IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null,
         IReadOnlyDictionary<int, NeedsYouItem>? stuck = null,

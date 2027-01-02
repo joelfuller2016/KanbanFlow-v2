@@ -21,7 +21,7 @@ Follow a KanbanFlow-v2 card through review, QA and deploy approval, and see who 
 
 ## Steps
 1. Find a KanbanFlow-v2 card with a PR, through **Needs you** or search.
-   - **What you should see:** The card with its stage and PR link and PR state. The board and card show **Needs deploy approval**.
+   - **What you should see:** The card with its stage and PR link and PR state. On this fleet project the board and card show **Needs deploy approval**.
    - ![Follow a web app card to deploy step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-004-step5-deploy.webp)
 2. Read the review and QA results, or open the card's **⋯** menu and click **View evidence**.
    - **What you should see:** Review verdict and QA result on TEST with dates.

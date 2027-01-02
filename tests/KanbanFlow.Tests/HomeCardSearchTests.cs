@@ -64,7 +64,9 @@ public sealed class HomeCardSearchTests
             .AddSingleton<ITaskService>(new TaskService(factory))
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<NavigationManager>(new Navigation())
-            .AddSingleton<IJSRuntime>(new StubJs()).BuildServiceProvider();
+            .AddSingleton<IJSRuntime>(new StubJs())
+            .AddSingleton<FleetAssignmentStore>()
+            .BuildServiceProvider();
         await using var renderer = new HomeRenderer(services);
         await renderer.Search(query, $"/project/{feature.ProjectId}?task=3617");
     }
