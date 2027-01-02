@@ -70,8 +70,10 @@
                     @if (lanes.Length == 0) { <p>No online lanes assigned to this project.</p> }
                     @foreach (var lane in lanes)
                     {
-                        <button type="button" disabled="@busy" @onclick="() => Run(action.Id, lane)">
-                            @lane.MachineId › @lane.Name · @(lane.Busy ? "busy" : "idle")
+                        var reason = lane.DisabledReason(card.RequiredRole);
+                        <button type="button" disabled="@(busy || reason != null)" @onclick="() => Run(action.Id, lane)">
+                            @lane.MachineId › @lane.Name · @lane.EffectiveRole · @(lane.Busy ? "busy" : "idle")
+                            @if (reason != null) { <br /><small>@reason</small> }
                         </button>
                     }
                 }

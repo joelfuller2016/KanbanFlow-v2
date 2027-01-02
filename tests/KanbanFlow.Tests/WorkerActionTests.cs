@@ -19,12 +19,48 @@ public sealed partial class FleetHandoffPipelineTests
     [InlineData("Awaiting deploy", "approve", "approve evidence")]
     [InlineData("Done", null, "reopen")]
     [InlineData("Mine", null, "release")]
+    [InlineData("Taken", null, "")]
     public void WorkerRegistry(string state, string? primary, string ids)
     {
-        var actions = WorkerActionRegistry.For(state, 1, 3, true, null, "PROD");
-        Assert.Equal(ids, string.Join(" ", actions.Select(a => a.Id)));
-        Assert.Equal(primary, actions.SingleOrDefault(a => a.Primary)?.Id);
-        Assert.All(actions, a => Assert.Equal(a.Id is "top" or "up" or "down" or "remove", a.Undo));
+        foreach (var pending in new[] { false, true })
+        {
+            var actions = WorkerActionRegistry.For(state, 1, 3, true, null, "PROD", pending);
+            Assert.Equal(ids, string.Join(" ", actions.Select(a => a.Id)));
+            Assert.Equal(primary, actions.SingleOrDefault(a => a.Primary)?.Id);
+            Assert.All(actions, a => Assert.Equal(a.Id is "top" or "up" or "down" or "remove", a.Undo));
+        }
+    }
+
+    [Fact]
+    public void WorkerLaneMatchesQueueRoleDefaultsAndCasing()
+    {
+        var legacy = new WorkerLane("pc:Dell", "legacy", false, null);
+        Assert.Null(legacy.DisabledReason("dev"));
+        Assert.NotNull(legacy.DisabledReason("qa"));
+        Assert.Null((legacy with { Role = "QA" }).DisabledReason("qa"));
+    }
+
+    [Fact]
+    public async Task WorkerBlockedDuringDispatchHasOneDisabledPrimary()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Tasks.Single(t => t.Id == id).WorkerBlocked = true;
+            db.FleetWorkQueueItems.Add(new FleetWorkQueueItem
+            {
+                ProjectId = project, TaskId = id, Status = "dispatched", QueuedBy = "owner"
+            });
+            await db.SaveChangesWithAuditAsync("owner");
+        }
+        using var client = Client(app);
+        var view = await Controls(client, id);
+        Assert.Equal("Error", view.State);
+        Assert.Equal("retry", view.Primary?.Id);
+        Assert.All(view.Actions.Where(a => a.Id is "retry" or "stop" or "reassign"),
+            a => Assert.NotNull(a.DisabledReason));
     }
 
     private static async Task<WorkerControls> Controls(HttpClient client, int id) =>
@@ -109,12 +145,24 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal($"Card #{id} moved to Stalled. Refreshed.", (await stale.Content.ReadFromJsonAsync<WorkerResult>())!.Message);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/tasks/{id}/lease")).StatusCode);
         if (action == "reassign")
-            (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineId = "pc:Dell", workerVersion = "2", lanesSchema = 1,
-                lanes = new[] { new { laneId = "other", state = "idle", provider = "codex" } } })).EnsureSuccessStatusCode();
-        if (action == "reassign")
         {
+            (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineId = "pc:Dell", workerVersion = "2", lanesSchema = 1,
+                lanes = new[] {
+                    new { laneId = "other", state = "idle", provider = "codex", role = "qa" },
+                    new { laneId = "dev-only", state = "idle", provider = "codex", role = "dev" }
+                } })).EnsureSuccessStatusCode();
             var lanes = await client.GetFromJsonAsync<WorkerLane[]>($"/api/projects/{project}/worker-lanes");
-            Assert.Contains(new WorkerLane("pc:Dell", "other", false), lanes!);
+            Assert.Contains(new WorkerLane("pc:Dell", "other", false, "qa"), lanes!);
+            Assert.Contains(new WorkerLane("pc:Dell", "dev-only", false, "dev"), lanes!);
+            var leaseUrl = $"/api/tasks/{id}/lease";
+            var lease = await client.GetFromJsonAsync<FleetTaskLeaseView>(leaseUrl);
+            var current = await Controls(client, id);
+            var rejected = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/reassign",
+                new WorkerCommand(current.Version, "pc:Dell", "dev-only"));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+            Assert.Contains("requires the qa role", await rejected.Content.ReadAsStringAsync());
+            Assert.Equal(lease!.Id, (await client.GetFromJsonAsync<FleetTaskLeaseView>(leaseUrl))!.Id);
+            Assert.Equal(current.Version, (await Controls(client, id)).Version);
         }
         if (action == "retry") await Act(client, id, "log");
         Assert.Null((await Act(client, id, action)).UndoEventId);

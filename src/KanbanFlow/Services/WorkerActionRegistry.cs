@@ -11,6 +11,7 @@ public sealed record WorkerControls(int TaskId, int ProjectId, string State, str
     string Environment, string? PrUrl, string Checks, DateTime? LastCommit, WorkerAction[] Actions)
 {
     internal FleetStageState? Work { get; init; }
+    internal string RequiredRole { get; init; } = Models.FleetWorkQueueRoles.Dev;
     public WorkerAction? Primary => Actions.SingleOrDefault(a => a.Primary);
     public bool YourTurn => WorkerActionRegistry.IsOwnerTurn(State);
 }
@@ -64,7 +65,9 @@ internal static class WorkerActionRegistry
 
     internal static WorkerAction[] For(string state, int index, int count, bool brief, string? pr, string environment,
         bool dispatchPending = false) =>
-        Actions.Where(a => a.AllowedStates.Contains(state)).Select(a => a.Id switch
+        Actions.Where(a => a.AllowedStates.Contains(state))
+        .Select(a => a.Id == "stop" && state is "Stalled" or "Error" ? a with { Primary = false } : a)
+        .Select(a => a.Id switch
         {
             "stop" or "retry" or "reassign" when dispatchPending =>
                 a with { DisabledReason = "Fleet is acquiring the lease. Refresh shortly." },
@@ -73,7 +76,6 @@ internal static class WorkerActionRegistry
             "send" when !brief => a with { DisabledReason = "Complete the Fleet brief first." },
             "review" => a with { Link = pr, DisabledReason = pr == null ? "No linked PR yet." : null },
             "approve" => a with { Label = $"Approve deploy to {environment}" },
-            "stop" when state is "Stalled" or "Error" => a with { Primary = false },
             _ => a
         }).ToArray();
 }
