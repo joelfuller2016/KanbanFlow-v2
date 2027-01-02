@@ -26,6 +26,7 @@ public partial class ProjectView
             if (!previewTouched && preview == "true")
             {
                 ApplyBoardPreview(true);
+                if (extraFilters.Fleet == BoardFleetState.Stuck) await RefreshStuckFilterAsync();
                 StateHasChanged();
             }
             var saved = await JS.InvokeAsync<string?>("localStorage.getItem", _cts.Token, BoardScale.DensityKey);
@@ -54,6 +55,7 @@ public partial class ProjectView
     {
         previewTouched = true;
         ApplyBoardPreview(enabled);
+        if (extraFilters.Fleet == BoardFleetState.Stuck) await RefreshStuckFilterAsync();
         if (!enabled) _ = SyncFilterToUrlAsync();
         await SaveBoardPreferenceAsync(BoardScale.PreviewKey, enabled ? "true" : "false");
     }
@@ -76,6 +78,12 @@ public partial class ProjectView
     }
 
     private string? FleetKind(int id) => FleetStatusFor(id)?.Kind ?? fleetQueueByTask.GetValueOrDefault(id)?.Status;
+
+    private async Task OnExtraFiltersChanged(BoardFilters next)
+    {
+        SetExtraFilters(next);
+        if (next.Fleet == BoardFleetState.Stuck) await RefreshStuckFilterAsync();
+    }
 
     private void SetExtraFilters(BoardFilters next)
     {
@@ -104,7 +112,7 @@ public partial class ProjectView
         if (filter.FeatureId is int id)
             yield return (featureFilterOptions.FirstOrDefault(f => f.Id == id)?.DisplayName ?? $"Feature #{id}", () => OnFeatureChanged(null));
         if (filter.Blocked != BlockedFilterMode.All)
-            yield return (filter.Blocked.ToString(), () => OnBlockedChanged(BlockedFilterMode.All));
+            yield return (filter.Blocked.ToString(), () => UpdateFilter(filter with { Blocked = BlockedFilterMode.All }));
         foreach (var priority in filter.Priorities)
             yield return (priority.ToString(), () => OnPriorityToggled((priority, false)));
         if (filter.HideDone) yield return ("Hide done", () => OnHideDoneChanged(false));

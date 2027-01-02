@@ -89,6 +89,13 @@
                               TestId="@($"board-card-{Task.Id}-github-link")" />
         </div>
 
+        @if (IsDone && Task.CompletedAt is DateTime completed)
+        {
+            var local = ActivityTimelineBuilder.AsUtc(completed).ToLocalTime();
+            <time class="d-block small text-muted" datetime="@local.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)"
+                  title="@ActivityTimelineBuilder.FormatTooltip(completed)">Done @local.ToString("MMM d", System.Globalization.CultureInfo.InvariantCulture)</time>
+        }
+
         @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
         {
             <div class="d-flex flex-wrap align-items-center gap-1 mt-1 board-card-sysmap-row">

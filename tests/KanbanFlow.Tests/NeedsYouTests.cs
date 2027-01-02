@@ -681,6 +681,23 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Fact]
+    public async Task PhoneNavigationRendersLabelsWithoutResponsiveHiding()
+    {
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(new NeedsYouService(factory, new Clock(), new ConfigurationManager()))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<KanbanFlow.Components.Layout.NavMenu>()).ToHtmlString());
+        var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+        foreach (var label in new[] { "Fleet", "Ideas", "Graph", "People", "Settings" })
+        {
+            var link = Assert.Single(doc.QuerySelectorAll("nav a"), a => a.TextContent.Trim() == label);
+            Assert.Null(link.QuerySelector(".d-none, [hidden], .visually-hidden"));
+        }
+    }
+
+    [Fact]
     public void PageAndNavigationExposeTheInboxAccessibly()
     {
         var page = RepositorySource.Read("src/KanbanFlow/Components/Pages/NeedsYou.razor");

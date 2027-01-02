@@ -69,7 +69,7 @@
                             projectId, projectId, current.PlanIssue ?? "no usable JSON");
                     }
                 }
-                else current = await composer.ComposeAsync(projectId, ct);
+                else current = await composer.ForViewAsync(projectId, ct);
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var previous = state?.Snapshot;
                 state = TeamMapState.Next(previous, current);

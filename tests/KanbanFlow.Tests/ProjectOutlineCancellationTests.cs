@@ -296,6 +296,78 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    [Theory]
+    [InlineData("blocked", true)]
+    [InlineData("ready", false)]
+    public async Task BoardReadinessIncludesFleetFailuresAndUnfinishedDependencies(string mode, bool blocked)
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Ops", Project = new Project { Name = "Board" } };
+        var ready = new TaskItem { Name = "Ready", Feature = feature };
+        var waiting = new TaskItem { Name = "Waiting", Feature = feature };
+        waiting.Dependencies.Add(new() { Project = feature.Project, DependsOnTaskItem = ready });
+        var stuck = new TaskItem { Name = "QA failed", Feature = feature };
+        db.AddRange(ready, waiting, stuck);
+        await db.SaveChangesAsync();
+        db.FleetCardPipelines.Add(new() { TaskId = stuck.Id, ProjectId = feature.ProjectId, QaPassed = false });
+        await db.SaveChangesAsync();
+
+        var url = $"http://localhost/project/{feature.ProjectId}?blocked={mode}";
+        await using var services = CreateProjectViewServices(factory, factory, navUri: url);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var board = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = feature.ProjectId }));
+            await board.QuiescenceTask;
+            var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(board.ToHtmlString());
+            var titles = doc.QuerySelectorAll(".board-card-title").Select(t => t.TextContent.Trim()).ToHashSet();
+            Assert.Equal(blocked, titles.Contains(stuck.Name));
+            Assert.Equal(blocked, titles.Contains(waiting.Name));
+            Assert.Equal(!blocked, titles.Contains(ready.Name));
+        });
+    }
+
+    [Fact]
+    public async Task BoardShowsRecordedDoneDatesNewestFirstAndLeavesMissingDatesBlank()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Ops", Project = new Project { Name = "Board" } };
+        foreach (var day in new[] { 0, 14, 15 })
+            db.Tasks.Add(new() { Name = $"Card {day}", Feature = feature, Status = WorkStatus.Done,
+                CompletedAt = day == 0 ? null : new DateTime(2026, 12, day, 12, 0, 0, DateTimeKind.Utc) });
+        await db.SaveChangesAsync();
+        await using var services = CreateProjectViewServices(factory, factory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var board = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = feature.ProjectId }));
+            await board.QuiescenceTask;
+            var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(board.ToHtmlString());
+            Assert.Equal(3, doc.QuerySelectorAll(".board-card").Length);
+            Assert.Equal(["Done Dec 15", "Done Dec 14"], doc.QuerySelectorAll(".board-card time").Select(t => t.TextContent));
+        });
+    }
+
+    [Fact]
+    public async Task DeepLinkPrerenderShowsCardLoadingWithoutBuildingBoard()
+    {
+        using var factory = new SqliteTestFactory();
+        await using var services = CreateProjectViewServices(factory, factory, navUri: "http://localhost/project/1?task=42");
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var page = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = 1 }));
+            await page.QuiescenceTask;
+            Assert.Contains("Loading card", page.ToHtmlString());
+            Assert.DoesNotContain("Project not found", page.ToHtmlString());
+        });
+    }
+
     [Fact]
     public async Task FleetViewLeavesOutlineTasksCollapsedOnFirstLoad()
     {
@@ -708,6 +780,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddScoped<WorkspaceService>()
             .AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>())
             .AddSingleton<NavigationManager>(new TestNavigationManager(navUri))
+            .AddSupplyValueFromQueryProvider()
             .AddSingleton<IJSRuntime>(jsRuntime ?? new NoopJsRuntime())
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<ITaskService>(_ => new TaskService(sqlFactory))
