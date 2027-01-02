@@ -8,6 +8,7 @@
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IJSRuntime JS
 @inject IServiceProvider Services
+@inject FleetAssignmentStore FleetAssignments
 
 <PageTitle>KanbanFlow</PageTitle>
 
@@ -261,11 +262,11 @@ else
                                 <InputText id="project-repo-url" @bind-Value="editingProject.RepositoryUrl" class="form-control form-control-sm" placeholder="https://github.com/owner/repo" />
                             </div>
                         </div>
-                        @if (editingProject.Id != 0)
+                        @if (editingProject.Id != 0 && ProjectFinishPresentation.VisibleFinishRuleLabel(editingProject.UsesFleet, editingProject.FleetMergedIsEnough) is { } homeFinishRule)
                         {
                             <div class="mb-3">
                                 <div class="form-label">Finish rule</div>
-                                <div class="form-control-plaintext py-0" data-testid="home-project-finish-rule">@ProjectFinishPresentation.FinishRuleLabel(editingProject.FleetMergedIsEnough)</div>
+                                <div class="form-control-plaintext py-0" data-testid="home-project-finish-rule">@homeFinishRule</div>
                                 <div class="form-text">Cards on this project follow this rule. The setting is changed through Fleet queue settings.</div>
                             </div>
                         }
@@ -1180,6 +1181,21 @@ else
                 .FirstOrDefaultAsync(p => p.Id == id, cts.Token);
             if (project is not null)
             {
+                var usesFleet = false;
+                try
+                {
+                    usesFleet = FleetMapModel.ProjectUsesFleet(
+                        await FleetAssignments.ListAsync(project.Id, ct: cts.Token), project.Id);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    usesFleet = false;
+                }
+
                 editingProject = new ProjectFormModel
                 {
                     Id = project.Id,
@@ -1190,7 +1206,8 @@ else
                     RepositoryName = quickDraft is not null ? quickDraft.RepositoryName : project.RepositoryName,
                     RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl,
                     ReadinessPolicy = project.ReadinessPolicy,
-                    FleetMergedIsEnough = project.FleetMergedIsEnough
+                    FleetMergedIsEnough = project.FleetMergedIsEnough,
+                    UsesFleet = usesFleet
                 };
                 saveError = null;
                 showEditModal = true;
@@ -1454,5 +1471,6 @@ else
         public string? RepositoryUrl { get; set; }
         public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
         public bool FleetMergedIsEnough { get; set; }
+        public bool UsesFleet { get; set; }
     }
 }

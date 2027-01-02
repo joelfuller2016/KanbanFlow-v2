@@ -2,11 +2,16 @@ using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.Exports;
+using KanbanFlow.Services.ExternalSync;
+using KanbanFlow.Services.Files;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace KanbanFlow.Tests;
 
@@ -18,6 +23,57 @@ public sealed class CardFinishLabelsTests
     public void FinishRuleLabel_UsesPlainWordsForBothProjectSettings(bool mergedIsEnough, string expected)
     {
         Assert.Equal(expected, ProjectFinishPresentation.FinishRuleLabel(mergedIsEnough));
+        Assert.Equal(expected, ProjectFinishPresentation.VisibleFinishRuleLabel(usesFleet: true, mergedIsEnough));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FinishRuleLabel_HidesOnAProjectThatDoesNotUseTheFleet(bool mergedIsEnough)
+    {
+        Assert.Null(ProjectFinishPresentation.VisibleFinishRuleLabel(usesFleet: false, mergedIsEnough));
+    }
+
+    [Fact]
+    public async Task ProjectUsesFleet_FollowsTheFleetUiAssignmentRule()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int fleetProjectId;
+        int idleProjectId;
+        int disabledProjectId;
+        int zeroLaneProjectId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var fleet = new Project { Name = "GSD", ReadinessPolicy = ReadinessPolicy.Off };
+            var idle = new Project { Name = "Reading List Counter", ReadinessPolicy = ReadinessPolicy.Off };
+            var disabled = new Project { Name = "Disabled assignment", ReadinessPolicy = ReadinessPolicy.Off };
+            var zeroLane = new Project { Name = "Zero lanes", ReadinessPolicy = ReadinessPolicy.Off };
+            db.Projects.AddRange(fleet, idle, disabled, zeroLane);
+            await db.SaveChangesAsync();
+            fleetProjectId = fleet.Id;
+            idleProjectId = idle.Id;
+            disabledProjectId = disabled.Id;
+            zeroLaneProjectId = zeroLane.Id;
+        }
+
+        var store = new FleetAssignmentStore(factory);
+        await store.UpsertAsync(new("pc:Birch", fleetProjectId, 2, 1, ["Claude", "Codex"], true));
+        await store.UpsertAsync(new("pc:Birch", disabledProjectId, 1, 1, ["Claude"], false));
+        await store.UpsertAsync(new("pc:Cedar", zeroLaneProjectId, 0, 1, ["Claude"], true));
+
+        Assert.True(FleetMapModel.ProjectUsesFleet(await store.ListAsync(fleetProjectId), fleetProjectId));
+        Assert.False(FleetMapModel.ProjectUsesFleet(await store.ListAsync(idleProjectId), idleProjectId));
+        Assert.False(FleetMapModel.ProjectUsesFleet(await store.ListAsync(disabledProjectId), disabledProjectId));
+        Assert.False(FleetMapModel.ProjectUsesFleet(await store.ListAsync(zeroLaneProjectId), zeroLaneProjectId));
+        Assert.Equal(ProjectFinishPresentation.NeedsDeployApproval,
+            ProjectFinishPresentation.VisibleFinishRuleLabel(
+                FleetMapModel.ProjectUsesFleet(await store.ListAsync(fleetProjectId), fleetProjectId),
+                mergedIsEnough: false));
+        Assert.Equal(ProjectFinishPresentation.FinishesWhenMerged,
+            ProjectFinishPresentation.VisibleFinishRuleLabel(usesFleet: true, mergedIsEnough: true));
+        Assert.Null(ProjectFinishPresentation.VisibleFinishRuleLabel(
+            FleetMapModel.ProjectUsesFleet(await store.ListAsync(idleProjectId), idleProjectId),
+            mergedIsEnough: false));
     }
 
     [Fact]
@@ -110,17 +166,77 @@ public sealed class CardFinishLabelsTests
     public void BoardCardPanelAndSettingsMarkupShowFinishRuleAndMergedLabel()
     {
         Assert.Contains("board-finish-rule", RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor"));
-        Assert.Contains("FinishRuleLabel(project.FleetMergedIsEnough)", RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor"));
+        Assert.Contains("VisibleFinishRuleLabel(projectUsesFleet, project.FleetMergedIsEnough)", RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor"));
         Assert.Contains("task-detail-finish-rule-pill", RepositorySource.Read("src/KanbanFlow/Components/Shared/TaskDetailPanel.razor"));
+        Assert.Contains("VisibleFinishRuleLabel(ProjectUsesFleet, Project.FleetMergedIsEnough)", RepositorySource.Read("src/KanbanFlow/Components/Shared/TaskDetailPanel.razor"));
         Assert.Contains("task-detail-pr-merged-pill", RepositorySource.Read("src/KanbanFlow/Components/Shared/TaskDetailPanel.razor"));
         Assert.Contains("board-card-@Task.Id-pr-merged", RepositorySource.Read("src/KanbanFlow/Components/Shared/KanbanCard.razor"));
         Assert.Contains("home-project-finish-rule", RepositorySource.Read("src/KanbanFlow/Components/Pages/Home.razor"));
+        Assert.Contains("VisibleFinishRuleLabel(editingProject.UsesFleet, editingProject.FleetMergedIsEnough)", RepositorySource.Read("src/KanbanFlow/Components/Pages/Home.razor"));
         Assert.Contains("edit-project-finish-rule", RepositorySource.Read("src/KanbanFlow/Components/Shared/EditItemModal.razor"));
+        Assert.Contains("VisibleFinishRuleLabel(InitialUsesFleet, InitialMergedIsEnough)", RepositorySource.Read("src/KanbanFlow/Components/Shared/EditItemModal.razor"));
+        Assert.Contains("FleetMapModel.ProjectUsesFleet", RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor"));
+        Assert.Contains("FleetMapModel.ProjectUsesFleet", RepositorySource.Read("src/KanbanFlow/Components/Pages/Home.razor"));
         Assert.Contains(ProjectFinishPresentation.FinishesWhenMerged, RepositorySource.Read("docs/help/library-no-deploy-path.md"));
         Assert.Contains(ProjectFinishPresentation.NeedsDeployApproval, RepositorySource.Read("docs/help/web-app-deploy-path.md"));
+        Assert.Contains("fleet-enabled", RepositorySource.Read("docs/help/read-board.md"));
+        Assert.Contains("hide the label", RepositorySource.Read("docs/fleet-api.md"));
         Assert.DoesNotContain("CardFinishLabels", RepositorySource.Read("src/KanbanFlow/Program.cs"));
         Assert.Contains("FleetDecision.LinkedPullUrl", RepositorySource.Read("src/KanbanFlow/Services/FleetCardPull.cs"));
         Assert.Contains("FleetDecision.LinkedPullState", RepositorySource.Read("src/KanbanFlow/Services/FleetCardPull.cs"));
+    }
+
+    [Theory]
+    [InlineData(true, true, ProjectFinishPresentation.FinishesWhenMerged)]
+    [InlineData(true, false, ProjectFinishPresentation.NeedsDeployApproval)]
+    [InlineData(false, true, null)]
+    [InlineData(false, false, null)]
+    public async Task CardPanelShowsFinishRuleOnlyForAFleetProject(
+        bool usesFleet, bool mergedIsEnough, string? expected)
+    {
+        using var factory = new SqliteFileTestFactory();
+        int taskId;
+        Project project;
+        await using (var db = factory.CreateDbContext())
+        {
+            project = new Project
+            {
+                Name = usesFleet ? "GSD" : "Reading List Counter",
+                ReadinessPolicy = ReadinessPolicy.Off,
+                FleetMergedIsEnough = mergedIsEnough
+            };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem { Name = "Count unread books", Feature = feature, Status = WorkStatus.Todo };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+
+        TaskItem loaded;
+        await using (var db = factory.CreateDbContext())
+        {
+            loaded = await db.Tasks.AsNoTracking()
+                .Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Comments)
+                .Include(t => t.Attachments)
+                .Include(t => t.Dependencies)
+                .Include(t => t.Subtasks)
+                .Include(t => t.ExternalLinks)
+                .SingleAsync(t => t.Id == taskId);
+        }
+
+        var html = await RenderTaskDetailAsync(factory, loaded, project, usesFleet);
+        if (expected is null)
+        {
+            Assert.DoesNotContain("task-detail-finish-rule-pill", html);
+            Assert.DoesNotContain(ProjectFinishPresentation.FinishesWhenMerged, html);
+            Assert.DoesNotContain(ProjectFinishPresentation.NeedsDeployApproval, html);
+        }
+        else
+        {
+            Assert.Contains("data-testid=\"task-detail-finish-rule-pill\"", html);
+            Assert.Contains(expected, html);
+        }
     }
 
     [Fact]
@@ -152,6 +268,68 @@ public sealed class CardFinishLabelsTests
         Assert.Contains("data-testid=\"board-card-1829-pr-merged\"", html);
         Assert.Contains("PR #1829 merged", html);
         Assert.DoesNotContain("Needs deploy approval", html);
+    }
+
+    private static async Task<string> RenderTaskDetailAsync(
+        SqliteFileTestFactory factory, TaskItem task, Project project, bool usesFleet)
+    {
+        var attachments = Path.Combine(Path.GetTempPath(), $"kf-finish-rule-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(attachments);
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<IDbContextFactory<AppDbContext>>(factory)
+            .AddSingleton<IJSRuntime, NoopJsRuntime>()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<FleetHeartbeatStore>()
+            .AddSingleton(new TaskAttachmentStorage(attachments))
+            .AddSingleton<ITaskService>(_ => new TaskService(factory))
+            .AddScoped<WorkerLeaseService>()
+            .AddSingleton<SystemMapLoader>()
+            .AddScoped<ITaskResourceService, TaskResourceService>()
+            .AddScoped<FleetAssignmentStore>()
+            .AddScoped<FleetLeaseStore>()
+            .AddScoped<FleetHandoffStore>()
+            .AddScoped<FleetWorkQueueStore>()
+            .AddScoped<FleetCardEventStore>()
+            .AddScoped<FleetHandoffPipelineService>()
+            .AddScoped<WorkerActionService>()
+            .AddScoped<FleetPhaseEventStore>()
+            .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
+            .AddScoped<FleetRoutingService>()
+            .AddScoped<FleetCardActivityStore>()
+            .AddSingleton<IFileViewerService, UnusedFileViewerService>()
+            .AddSingleton<IMarkdownRenderer, MarkdownRenderer>()
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var rendered = await renderer.Dispatcher.InvokeAsync(() =>
+            renderer.RenderComponentAsync<TaskDetailPanel>(ParameterView.FromDictionary(
+                new Dictionary<string, object?>
+                {
+                    [nameof(TaskDetailPanel.Task)] = task,
+                    [nameof(TaskDetailPanel.Project)] = project,
+                    [nameof(TaskDetailPanel.ProjectUsesFleet)] = usesFleet,
+                    [nameof(TaskDetailPanel.IsOpen)] = true
+                })));
+        return await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString);
+    }
+
+    private sealed class NoopJsRuntime : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => default;
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => default;
+    }
+
+    private sealed class UnusedFileViewerService : IFileViewerService
+    {
+        public FileViewerCapabilities GetCapabilities() => throw new InvalidOperationException("File viewer is unused in this test.");
+        public Task<FileViewerDescriptor> DescribeAsync(FileViewerSource source, CancellationToken ct = default) =>
+            throw new InvalidOperationException("File viewer is unused in this test.");
+        public Task<string> RenderMarkdownAsync(FileViewerSource source, CancellationToken ct = default) =>
+            throw new InvalidOperationException("File viewer is unused in this test.");
+        public Task<FileViewerPdf> GetPdfAsync(FileViewerSource source, CancellationToken ct = default) =>
+            throw new InvalidOperationException("File viewer is unused in this test.");
     }
 
     private static Task<string?> MergedLabelAsync(SqliteFileTestFactory factory, int taskId) =>
