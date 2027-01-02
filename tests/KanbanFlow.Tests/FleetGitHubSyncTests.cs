@@ -202,14 +202,23 @@ public sealed partial class FleetHandoffPipelineTests
         await db.SaveChangesAsync();
         using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
         await poller.PollAsync(default);
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        var decision = (await FleetDecision.ReadAsync(db, null, default))[taskId];
+        Assert.Equal("qa", decision.Stage);
+        Assert.Null(decision.Primary);
+        var reminder = Assert.Single((await inbox.GetAsync()).Items);
+        Assert.True(reminder.IsPullReview);
+        Assert.Equal(decision.PrUrl, reminder.ActionUrl);
         await PassQaAsync(client, taskId);
         await poller.PollAsync(default);
         var pipeline = await db.FleetCardPipelines.AsNoTracking().SingleAsync();
         Assert.Equal("deploy", pipeline.Stage);
         Assert.True(pipeline.ReviewRecorded);
         Assert.Equal("automated", pipeline.ReviewVerdict);
+        Assert.True(Assert.Single((await inbox.GetAsync()).Items).IsPullReview);
         var formal = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/review", new { reviewer = "owner", verdict = "approved" });
         Assert.Equal(HttpStatusCode.OK, formal.StatusCode);
+        Assert.Empty((await inbox.GetAsync()).Items);
         await poller.PollAsync(default);
         Assert.Equal(WorkStatus.Done, (await db.Tasks.AsNoTracking().SingleAsync()).Status);
     }

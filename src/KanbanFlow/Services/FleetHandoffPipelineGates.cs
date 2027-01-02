@@ -20,13 +20,15 @@ public static class FleetHandoffPipelineGates
             throw new ValidationException("A handoff packet and a PR link are required before this card can move to Review.");
     }
 
+    internal static bool HasReviewApproval(bool recorded, string? verdict) =>
+        recorded && string.Equals(verdict, FleetReviewVerdicts.Approved, StringComparison.OrdinalIgnoreCase);
+
     public static async Task EnsureDoneAllowedAsync(AppDbContext db, int taskId, CancellationToken ct)
     {
         if (!await TableReadyAsync(db, "FleetCardPipelines", ct)) return;
         var pipeline = await db.FleetCardPipelines.AsNoTracking().FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         if (pipeline is null) return;
-        if (!pipeline.ReviewRecorded
-            || !string.Equals(pipeline.ReviewVerdict, FleetReviewVerdicts.Approved, StringComparison.OrdinalIgnoreCase))
+        if (!HasReviewApproval(pipeline.ReviewRecorded, pipeline.ReviewVerdict))
             throw new ValidationException("A recorded review approval is required before this pipeline card can be marked Done.");
         if (pipeline.QaPassed != true
             || !string.Equals(pipeline.QaEnvironment, "TEST", StringComparison.OrdinalIgnoreCase))

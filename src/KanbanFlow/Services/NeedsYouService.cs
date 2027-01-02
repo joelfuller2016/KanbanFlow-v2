@@ -57,7 +57,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt, t.WorkerBlocked,
                 Dependency = t.Dependencies.Where(d => d.DependsOnTaskItem.Status != WorkStatus.Done)
                     .Min(d => (DateTime?)d.CreatedAt),
-                p.Stage, p.QaPassed,
+                p.Stage, p.QaPassed, ReviewRecorded = (bool?)p.ReviewRecorded, p.ReviewVerdict,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 QaAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Qa)
@@ -114,6 +114,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             // A workflow report also creates a verification comment. Don't resurrect a superseded report.
             if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
                 verification = null;
+            // Automated review can advance the pipeline without satisfying the Done gate.
+            var formalReviewPending = c.Stage is FleetWorkQueueStages.Qa or FleetWorkQueueStages.Deploy
+                && !FleetHandoffPipelineGates.HasReviewApproval(c.ReviewRecorded == true, c.ReviewVerdict);
             // Acceptance covers verification through that decision, including the report's own comment.
             var needsReview = c.Status == WorkStatus.Review && (decision == null || decision.Primary == "review")
                 && (evidence?.AcceptedAt is not { } acceptedAt
@@ -148,7 +151,11 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
                 Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
             else if (decision?.Primary == "approve")
-                Add(Deploy, decision.Attention!, c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
+                Add(Deploy, formalReviewPending ? $"{decision.Attention} Formal review is also required." : decision.Attention!,
+                    c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
+            else if (formalReviewPending)
+                Add(Review, decision?.PrUrl == null ? "Formal review approval is required." : PullReview,
+                    c.PipelineAt, pr: decision?.PrUrl);
             else if (needsReview && (verification != null || evidence != null && report.Failure == null))
             {
                 var useComment = verification != null && (evidence == null || verification.CreatedAt >= evidence.CreatedAt);

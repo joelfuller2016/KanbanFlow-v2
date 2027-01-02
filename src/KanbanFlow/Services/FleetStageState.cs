@@ -63,11 +63,7 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                     .Max(e => (DateTime?)e.CreatedAt),
                 Handoffs = db.FleetTaskHandoffs.Where(h => h.TaskId == p.TaskId && h.PrUrl != null)
                     .OrderByDescending(h => h.CreatedAt).ThenByDescending(h => h.Id)
-                    .Select(h => new { h.Id, h.PrUrl, h.CreatedAt, h.Packet }).ToList(),
-                AttachmentAt = db.TaskAttachments.Where(a => a.TaskItemId == p.TaskId && a.SourceUrl.Contains("/pull/"))
-                    .Max(a => (DateTime?)a.CreatedAt),
-                ExternalAt = db.ExternalWorkItemLinks.Where(a => a.TaskId == p.TaskId && a.State == ExternalLinkState.Active
-                    && a.Url != null && a.Url.Contains("/pull/")).Max(a => (DateTime?)a.UpdatedAt),
+                    .Select(h => new { h.Id, h.PrUrl, h.CreatedAt }).ToList(),
                 Approved = p.DeployApproved || t.Feature.Project.FleetMergedIsEnough,
                 Mirror = (t.Description ?? "").Contains("**Open PR") ? t.Description : null,
                 Bot = db.FleetWorkQueueItems.Any(i => i.TaskId == p.TaskId && (i.Status == "queued" || i.Status == "dispatched"))
@@ -75,11 +71,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             }).ToListAsync(ct);
         return rows.ToDictionary(r => r.TaskId, r =>
         {
-            var url = links.GetValueOrDefault(r.TaskId);
-            if (r.Handoffs.FirstOrDefault() is { } latest && !r.Handoffs.Any(h => h.Packet)
-                && !(r.AttachmentAt >= latest.CreatedAt || r.ExternalAt >= latest.CreatedAt))
-                url = latest.PrUrl;
-            url ??= MirroredDescription.PullRequestUrls(r.Mirror).FirstOrDefault() ?? r.GitHubPrUrl;
+            var url = links.GetValueOrDefault(r.TaskId) ?? r.Handoffs.FirstOrDefault()?.PrUrl
+                ?? MirroredDescription.PullRequestUrls(r.Mirror).FirstOrDefault() ?? r.GitHubPrUrl;
             // A later packet can replace the reviewed pull without clearing the verdict.
             var reviewedUrl = r.Handoffs.Where(h => h.CreatedAt <= (r.ReviewAt ?? r.UpdatedAt))
                 .OrderByDescending(h => r.ReviewAt == null && h.Id == r.LastHandoffId)

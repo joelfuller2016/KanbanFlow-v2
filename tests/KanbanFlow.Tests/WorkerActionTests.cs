@@ -51,6 +51,37 @@ public sealed partial class FleetHandoffPipelineTests
     }
 
     [Fact]
+    public async Task RunnerReplacementPullNeedsReviewDespiteApprovedNonPacketHandoff()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using var db = factory.CreateDbContext();
+        const string original = "https://github.com/example/repo/pull/12";
+        const string replacement = "https://github.com/example/repo/pull/13";
+        var now = DateTime.UtcNow;
+        db.Tasks.Single(t => t.Id == id).Status = WorkStatus.Review;
+        db.FleetTaskHandoffs.Add(new() { TaskId = id, AgentName = "worker", Summary = "PR",
+            Packet = false, PrUrl = original, CreatedAt = now.AddHours(-2) });
+        db.FleetCardPipelines.Add(new() { TaskId = id, ProjectId = project, Stage = "review",
+            ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "Joel", UpdatedAt = now.AddHours(-1) });
+        await db.SaveChangesWithAuditAsync("owner");
+        await using var scope = app.Services.CreateAsyncScope();
+        var workers = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
+        Assert.Null((await workers.GetAsync(id)).Primary);
+
+        await scope.ServiceProvider.GetRequiredService<FleetCardEventStore>().PostUpdateAsync(id,
+            new("dev-1", null, "runner", "Replacement PR opened", PrUrl: replacement));
+        Assert.Equal(replacement, await FleetPullLink.GetLinkedPrUrlAsync(db, id, default));
+        var controls = await workers.GetAsync(id);
+        Assert.Equal(replacement, controls.Work?.Decision?.PrUrl);
+        Assert.Equal("Review PR", controls.Primary?.Label);
+        Assert.Equal(replacement, controls.Primary?.Link);
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        Assert.Equal(replacement, Assert.Single((await inbox.GetAsync()).Items).ActionUrl);
+    }
+
+    [Fact]
     public void CachedMergedPullIsDistinctFromClosed()
     {
         Assert.Equal("merged", GitHubReadCache.ParsePull("""{"number":738,"state":"closed","merged":true}""").State);

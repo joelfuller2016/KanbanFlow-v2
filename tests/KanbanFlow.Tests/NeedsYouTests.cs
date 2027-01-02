@@ -103,6 +103,27 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Fact]
+    public async Task DeployApprovalLeavesFormalReviewPending()
+    {
+        var card = Card(WorkStatus.Review);
+        card.Attachments.Add(new() { SourceUrl = Pr });
+        var pipeline = new FleetCardPipeline { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "deploy",
+            ReviewRecorded = true, ReviewVerdict = FleetReviewVerdicts.Automated };
+        db.FleetCardPipelines.Add(pipeline);
+        var deploy = Assert.Single((await Read()).Items);
+        Assert.Equal("deploy", deploy.ReasonKind);
+        Assert.Contains("Formal review", deploy.Reason);
+        Assert.Equal("approve", (await FleetDecision.ReadAsync(db, null, default))[card.Id].Primary);
+
+        pipeline.DeployApproved = true;
+        var reminder = Assert.Single((await Read()).Items);
+        Assert.True(reminder.IsPullReview);
+        Assert.Equal(Pr, reminder.ActionUrl);
+        pipeline.ReviewVerdict = FleetReviewVerdicts.Approved;
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
     public async Task ReviewNeedsValidPrAndHumanApprovalClearsIt()
     {
         Card(WorkStatus.Review);
@@ -139,7 +160,7 @@ public sealed class NeedsYouTests : IDisposable
             db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Review,
                 Actor = "Joel", Message = "Approved", CreatedAt = pipeline.UpdatedAt });
             var packet = new FleetTaskHandoff { TaskId = card.Id, AgentName = "agent", Summary = "New",
-                PrUrl = newer, CreatedAt = Now };
+                Packet = true, PrUrl = newer, CreatedAt = Now };
             db.FleetTaskHandoffs.Add(packet);
             db.SaveChanges();
             pipeline.LastHandoffId = packet.Id;
