@@ -47,11 +47,10 @@ public static class FleetEndpoints
     public static WebApplication MapFleetEndpoints(this WebApplication app)
     {
         app.MapGet("/api/fleet/live", async (
-            HttpContext http, [FromServices] FleetLiveService live, CancellationToken ct) =>
+            [FromServices] FleetLiveService live, [FromServices] FleetLiveComposer composer, CancellationToken ct) =>
         {
             var snapshot = await live.GetAsync(ct);
-            var composer = http.RequestServices.GetService<FleetLiveComposer>();
-            return Results.Ok(composer == null ? snapshot : await composer.WithBotReportsAsync(snapshot, ct));
+            return Results.Ok(await composer.WithBotReportsAsync(snapshot, ct));
         });
 
         app.MapGet("/api/fleet/assignments", async (

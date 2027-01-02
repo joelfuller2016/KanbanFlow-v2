@@ -31,6 +31,10 @@ public sealed class FleetAssignmentEndpointTests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false });
+        builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
         builder.Services.AddScoped<FleetAssignmentStore>();
         builder.Services.AddScoped<FleetProjectMemoryStore>();
         builder.Services.AddScoped<FleetLeaseStore>();

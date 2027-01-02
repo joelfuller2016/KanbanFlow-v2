@@ -190,6 +190,17 @@ public sealed class FleetCardEventStore(
             .ToDictionary(g => g.Key, g => ToView(g.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).First()));
     }
 
+    internal static async Task<Dictionary<int, string>> LatestStatusMessagesAsync(
+        AppDbContext db, int[] taskIds, CancellationToken ct)
+    {
+        if (taskIds.Length == 0) return [];
+        var latestIds = db.FleetCardEvents
+            .Where(e => taskIds.Contains(e.TaskId) && e.Kind == FleetCardEventKinds.Status)
+            .GroupBy(e => e.TaskId).Select(g => g.Max(e => e.Id));
+        return await db.FleetCardEvents.AsNoTracking().Where(e => latestIds.Contains(e.Id))
+            .ToDictionaryAsync(e => e.TaskId, e => e.Message, ct);
+    }
+
     public async Task<FleetCardBoardView> PostUpdateAsync(int taskId, FleetCardUpdateWrite write, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(write);

@@ -35,9 +35,9 @@ public sealed class FleetLiveComposer(
     FleetHeartbeatStore heartbeats,
     AzureVmDiscovery azure,
     TimeProvider clock,
-    ILogger<FleetLiveComposer>? logger = null,
-    IDbContextFactory<AppDbContext>? dbFactory = null,
-    FleetWorkerOptions? options = null)
+    IDbContextFactory<AppDbContext> dbFactory,
+    FleetWorkerOptions options,
+    ILogger<FleetLiveComposer>? logger = null)
 {
     // A card and a map opened together share the GSD and inventory requests.
     // Keep the worker API uncached and let each viewer cancel its own wait.
@@ -184,7 +184,6 @@ public sealed class FleetLiveComposer(
     /// <summary>Adds Now, Next, Plan and PlanAt to live lanes. Existing lane fields stay unchanged.</summary>
     public async Task<FleetLiveSnapshot> WithBotReportsAsync(FleetLiveSnapshot live, CancellationToken ct)
     {
-        if (dbFactory == null) return live;
         var leases = live.Machines.SelectMany(m => m.ActiveLeases).ToArray();
         var taskIds = leases.Select(l => l.TaskId)
             .Concat(live.Machines.SelectMany(m => m.Lanes).Select(l => l.CardId).OfType<int>())
@@ -193,21 +192,14 @@ public sealed class FleetLiveComposer(
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var leaseIds = leases.Select(l => l.Id).ToArray();
-        var phases = leaseIds.Length == 0 ? [] : await db.FleetPhaseEvents.AsNoTracking()
-            .Where(e => leaseIds.Contains(e.LeaseId)).ToListAsync(ct);
-        var latestPhase = phases.GroupBy(e => e.LeaseId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(e => e.OccurredAt).ThenBy(e => e.Id).Last());
-        var notes = (await db.FleetCardEvents.AsNoTracking()
-            .Where(e => taskIds.Contains(e.TaskId) && e.Kind == FleetCardEventKinds.Status)
-            .ToListAsync(ct))
-            .GroupBy(e => e.TaskId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).First().Message);
+        var latestPhase = await FleetPhaseEventStore.LatestByLeaseAsync(db, leaseIds, ct);
+        var notes = await FleetCardEventStore.LatestStatusMessagesAsync(db, taskIds, ct);
         var retries = await db.Tasks.AsNoTracking().Where(t => taskIds.Contains(t.Id))
             .Select(t => new { t.Id, t.StallRetryCount }).ToDictionaryAsync(t => t.Id, t => t.StallRetryCount, ct);
         var stages = await db.FleetCardPipelines.AsNoTracking().Where(p => taskIds.Contains(p.TaskId))
             .ToDictionaryAsync(p => p.TaskId, p => p.Stage, ct);
         var now = clock.GetUtcNow().UtcDateTime;
-        var maxRetries = options?.MaxStallRetries ?? 2;
+        var maxRetries = options.MaxStallRetries;
 
         return live with
         {

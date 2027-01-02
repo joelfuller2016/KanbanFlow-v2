@@ -187,13 +187,9 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         var typical = events.Count == 0 ? [] : TypicalSeconds(await db.FleetPhaseEvents.AsNoTracking()
             .OrderByDescending(e => e.Id).Take(500).ToListAsync(ct));
         var taskIds = cards.Select(pair => pair.Card.Lease.TaskId).Distinct().ToArray();
-        var statusNotes = (await db.FleetCardEvents.AsNoTracking()
-            .Where(e => taskIds.Contains(e.TaskId) && e.Kind == FleetCardEventKinds.Status)
-            .ToListAsync(ct))
-            .GroupBy(e => e.TaskId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).First().Message);
+        var statusNotes = await FleetCardEventStore.LatestStatusMessagesAsync(db, taskIds, ct);
         var presence = heartbeats == null ? null : await heartbeats.ListPresenceAsync(clock.GetUtcNow(), ct);
-        var retries = options?.MaxStallRetries ?? 2;
+        var retries = (options ?? new FleetWorkerOptions()).MaxStallRetries;
         return cards.Select(pair =>
         {
             var c = pair.Card;
@@ -255,5 +251,15 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             var a = g.Select(d => d.Seconds).Order().ToArray();
             return (a[(a.Length - 1) / 2] + a[a.Length / 2]) / 2;
         });
+    }
+
+    internal static async Task<Dictionary<int, FleetPhaseEvent>> LatestByLeaseAsync(
+        AppDbContext db, int[] leaseIds, CancellationToken ct)
+    {
+        if (leaseIds.Length == 0) return [];
+        var latestIds = db.FleetPhaseEvents.Where(e => leaseIds.Contains(e.LeaseId))
+            .GroupBy(e => e.LeaseId).Select(g => g.Max(e => e.Id));
+        return await db.FleetPhaseEvents.AsNoTracking().Where(e => latestIds.Contains(e.Id))
+            .ToDictionaryAsync(e => e.LeaseId, ct);
     }
 }

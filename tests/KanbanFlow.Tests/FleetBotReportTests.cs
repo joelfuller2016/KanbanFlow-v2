@@ -225,7 +225,7 @@ public sealed class FleetBotReportTests
         ]);
         var composer = new FleetLiveComposer(new FleetHeartbeatStore(factory, clock, new()),
             new AzureVmDiscovery(new FleetWorkerOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureVmDiscovery>.Instance),
-            clock, dbFactory: factory);
+            clock, factory, new FleetWorkerOptions());
         var annotated = await composer.WithBotReportsAsync(live, default);
         var lane = Assert.Single(Assert.Single(annotated.Machines).Lanes);
         Assert.Equal("tdesk-qa-1", lane.Name);
@@ -291,7 +291,7 @@ public sealed class FleetBotReportTests
         ]);
         var composer = new FleetLiveComposer(new FleetHeartbeatStore(factory, clock, new()),
             new AzureVmDiscovery(new FleetWorkerOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureVmDiscovery>.Instance),
-            clock, dbFactory: factory);
+            clock, factory, new FleetWorkerOptions());
         var lane = Assert.Single(Assert.Single((await composer.WithBotReportsAsync(live, default)).Machines).Lanes);
         Assert.Equal("Clicking through Done cards on TEST", lane.Now);
         Assert.Equal("Pass it to Ship, or send it back with the failed step", lane.Next);
@@ -340,6 +340,97 @@ public sealed class FleetBotReportTests
         var expiry = clock.Now.AddMinutes(20).UtcDateTime;
         Assert.Equal($"Requeues at {FleetNextStep.LocalClock(expiry)}", lane.Plan);
         Assert.Equal(expiry, lane.PlanAt);
+    }
+
+    [Fact]
+    public async Task NewestStatusNoteAndPhaseWinWhenSeveralAreStored()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new Clock { Now = DateTimeOffset.Parse("2027-01-02T14:00:00Z") };
+        int taskId;
+        int leaseId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = new TaskItem
+            {
+                Name = "Several notes",
+                Feature = new Feature { Name = "Build", Project = new Project { Name = "App" } }
+            };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+            var lease = new FleetTaskLease
+            {
+                TaskId = taskId, MachineId = "pc:Desk", LaneId = "codex-3", Provider = "Codex",
+                AcquiredAt = clock.Now.AddHours(-1).UtcDateTime, HeartbeatAt = clock.Now.UtcDateTime,
+                ExpiresAt = clock.Now.AddMinutes(20).UtcDateTime
+            };
+            db.FleetTaskLeases.Add(lease);
+            await db.SaveChangesAsync();
+            leaseId = lease.Id;
+            db.FleetPhaseEvents.AddRange(
+                new FleetPhaseEvent
+                {
+                    TaskId = taskId, MachineId = "pc:Desk", LaneId = "codex-3", LeaseId = leaseId,
+                    Phase = "working", Detail = "Older working detail",
+                    OccurredAt = clock.Now.AddMinutes(-5).UtcDateTime, ReceivedAt = clock.Now.AddMinutes(-5).UtcDateTime
+                },
+                new FleetPhaseEvent
+                {
+                    TaskId = taskId, MachineId = "pc:Desk", LaneId = "codex-3", LeaseId = leaseId,
+                    Phase = "tests", Detail = "Newest tests detail",
+                    OccurredAt = clock.Now.UtcDateTime, ReceivedAt = clock.Now.UtcDateTime
+                });
+            db.FleetCardEvents.AddRange(
+                new FleetCardEvent
+                {
+                    TaskId = taskId, Kind = FleetCardEventKinds.Status, Actor = "codex-3",
+                    Message = "Older status note", CreatedAt = clock.Now.AddMinutes(-4).UtcDateTime
+                },
+                new FleetCardEvent
+                {
+                    TaskId = taskId, Kind = FleetCardEventKinds.Claimed, Actor = "codex-3",
+                    Message = "Claimed the card", CreatedAt = clock.Now.AddMinutes(-3).UtcDateTime
+                },
+                new FleetCardEvent
+                {
+                    TaskId = taskId, Kind = FleetCardEventKinds.Status, Actor = "codex-3",
+                    Message = "Newest status note", CreatedAt = clock.Now.UtcDateTime
+                });
+            db.FleetCardPipelines.Add(new FleetCardPipeline { TaskId = taskId, ProjectId = task.Feature.ProjectId, Stage = "build" });
+            await db.SaveChangesAsync();
+        }
+
+        var store = new FleetPhaseEventStore(factory, clock);
+        var lane = await store.GetLaneAsync("pc:Desk", "codex-3");
+        Assert.Equal("Newest tests detail", lane.Now);
+        Assert.Equal("Open the PR", lane.Next);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            foreach (var phase in db.FleetPhaseEvents) phase.Detail = null;
+            await db.SaveChangesAsync();
+        }
+
+        lane = await store.GetLaneAsync("pc:Desk", "codex-3");
+        Assert.Equal("Newest status note", lane.Now);
+
+        var live = new FleetLiveSnapshot(clock.Now, true,
+        [
+            new FleetLiveMachine("pc:Desk", "Desk", "pc", "online", true, clock.Now,
+                [new FleetLane("codex-3", "working", Provider: "codex", Source: "worker", CardId: taskId,
+                    LeaseId: leaseId, Phase: "tests", HeartbeatAt: clock.Now, Role: "dev")],
+                [], [], [],
+                [new FleetTaskLeaseView(leaseId, taskId, 1, "pc:Desk", "codex-3", "codex", 600,
+                    clock.Now.AddHours(-1).UtcDateTime, clock.Now.UtcDateTime, clock.Now.AddMinutes(20).UtcDateTime)],
+                [], ["dev"], null, "online", clock.Now)
+        ]);
+        var composer = new FleetLiveComposer(new FleetHeartbeatStore(factory, clock, new()),
+            new AzureVmDiscovery(new FleetWorkerOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureVmDiscovery>.Instance),
+            clock, factory, new FleetWorkerOptions());
+        var liveLane = Assert.Single(Assert.Single((await composer.WithBotReportsAsync(live, default)).Machines).Lanes);
+        Assert.Equal("Newest status note", liveLane.Now);
+        Assert.Equal("Open the PR", liveLane.Next);
     }
 
     private sealed class Clock : TimeProvider
