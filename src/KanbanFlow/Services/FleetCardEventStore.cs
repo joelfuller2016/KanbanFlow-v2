@@ -128,12 +128,11 @@ public sealed class FleetCardEventStore(
         var phases = await db.FleetPhaseEvents.AsNoTracking().Where(e => e.TaskId == taskId).ToListAsync(ct);
         var last = events.LastOrDefault(e => e.Kind == FleetCardEventKinds.Status) ?? events.LastOrDefault();
         var active = lease?.ExpiresAt > clock.GetUtcNow().UtcDateTime ? lease : null;
-        var dispatched = queue?.Status == FleetWorkQueueStatuses.Dispatched ? queue : null;
         var phase = active == null ? null : phases
             .Where(e => e.LeaseId == active.Id && e.OccurredAt >= active.AcquiredAt)
             .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).FirstOrDefault()?.Phase;
         var work = FleetStageState.Resolve(pipeline?.Stage, queue?.Stage, latest?.Status,
-            active?.LaneId ?? dispatched?.DispatchedLaneId, active?.MachineId ?? dispatched?.DispatchedMachineId, phase);
+            active?.LaneId, active?.MachineId, phase);
         var stage = pipeline?.Stage ?? "";
         var status = queue?.Status
             ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase) ? FleetWorkQueueStatuses.Done : "");

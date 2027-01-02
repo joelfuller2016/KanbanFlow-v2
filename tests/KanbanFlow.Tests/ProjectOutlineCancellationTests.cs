@@ -633,9 +633,12 @@ public sealed class ProjectOutlineCancellationTests
             Assert.DoesNotContain("disabled", Button());
             await toggle.InvokeAsync(active);
             Assert.Contains("disabled", Button());
-            Assert.Contains("already in Fleet", Button());
+            Assert.Contains("aria-describedby=\"fleet-selection-reason\"", Button());
+            Assert.Contains("id=\"fleet-selection-reason\" role=\"status\">Deselect cards already in Fleet before sending this selection.</span>",
+                output.ToHtmlString());
             await toggle.InvokeAsync(active);
             Assert.DoesNotContain("disabled", Button());
+            Assert.DoesNotContain("fleet-selection-reason", output.ToHtmlString());
         });
     }
 

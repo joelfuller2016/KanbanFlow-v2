@@ -205,9 +205,8 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr)
             {
                 Queued = c.Dispatch != null,
-                Work = c.Pipeline == null && c.Dispatch == null ? null :
-                    FleetStageState.Resolve(c.Pipeline, c.Dispatch, c.Dispatch == null ? null : "dispatched",
-                        l.LaneId, l.MachineId, latest?.Phase)
+                Work = FleetStageState.Resolve(c.Pipeline, c.Dispatch, c.Dispatch == null ? null : "dispatched",
+                    l.LaneId, l.MachineId, latest?.Phase)
             };
         }).ToArray();
     }

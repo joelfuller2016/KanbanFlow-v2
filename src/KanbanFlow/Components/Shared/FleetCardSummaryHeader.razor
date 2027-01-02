@@ -67,7 +67,10 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        try { board = await (Snapshot ?? Events.GetBoardAsync(TaskId)); }
-        catch { board = null; }
+        var snapshot = Snapshot;
+        FleetCardBoardView? result;
+        try { result = await (snapshot ?? Events.GetBoardAsync(TaskId)); }
+        catch { result = null; }
+        if (snapshot == Snapshot) board = result;
     }
 }

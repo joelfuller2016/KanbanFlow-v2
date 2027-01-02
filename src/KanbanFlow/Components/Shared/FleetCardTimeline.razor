@@ -52,17 +52,20 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        var snapshot = Snapshot;
         error = null;
         holder = null;
         try
         {
-            var board = await (Snapshot ?? Events.GetBoardAsync(TaskId));
+            var board = await (snapshot ?? Events.GetBoardAsync(TaskId));
+            if (snapshot != Snapshot) return;
             if (board.Work is { Held: true } work)
                 holder = $"{work.Summary} · {work.Observation ?? work.Lane}";
             rows = board.Events;
         }
         catch (Exception ex)
         {
+            if (snapshot != Snapshot) return;
             rows = [];
             error = ex.Message;
         }

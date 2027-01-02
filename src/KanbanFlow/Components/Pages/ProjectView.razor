@@ -1092,7 +1092,12 @@ else
                     }
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            title="@QueueSelectionReason" disabled="@(selectedCardIds.Count == 0 || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                            aria-describedby="@(QueueSelectionReason != null ? "fleet-selection-reason" : null)"
+                            disabled="@(selectedCardIds.Count == 0 || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                    @if (QueueSelectionReason is { } reason)
+                    {
+                        <span id="fleet-selection-reason" role="status">@reason</span>
+                    }
                     @FleetTargetControls
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="board-queue-clear"
                             @onclick="ClearCardSelection">Clear</button>
@@ -1103,7 +1108,12 @@ else
                 <fieldset class="board-fleet-queue-bar board-bulk" data-testid="board-fleet-queue-bar" disabled="@bulkBusy">
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            title="@QueueSelectionReason" disabled="@(briefPromptTaskId.HasValue || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Send to fleet</button>
+                            aria-describedby="@(QueueSelectionReason != null ? "fleet-selection-reason" : null)"
+                            disabled="@(briefPromptTaskId.HasValue || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Send to fleet</button>
+                    @if (QueueSelectionReason is { } reason)
+                    {
+                        <span id="fleet-selection-reason" role="status">@reason</span>
+                    }
                     <select class="form-select form-select-sm" aria-label="Move to status" disabled="@briefPromptTaskId.HasValue"
                             @onchange="MoveSelectedAsync" @key="@($"move-{bulkBusy}")">
                         <option value="">Move to…</option>

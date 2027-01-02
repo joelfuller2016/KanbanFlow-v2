@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
@@ -349,6 +350,66 @@ public sealed class FleetPhaseTests : IDisposable
         Assert.False(model.Reported("Building"));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("handoff")]
+    public async Task DirectLeaseDefaultsToBuildRegardlessOfPhase(string? phase)
+    {
+        if (phase != null) await store.RecordAsync(taskId, new(Pc, Bot, phase));
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        var drawer = new FleetLaneDrawerModel(null!, null!, lane, clock.Now.UtcDateTime);
+        Assert.Equal("Building", drawer.Current);
+        Assert.True(lane.Work?.Held);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingDispatchReconciliationDoesNotKeepHolder(bool expired)
+    {
+        await PrepareDispatch("qa");
+        if (expired) clock.Now = clock.Now.AddHours(1);
+        else
+        {
+            using var db = factory.CreateDbContext();
+            db.FleetTaskLeases.Remove(db.FleetTaskLeases.Single());
+            await db.SaveChangesAsync();
+        }
+        var board = await new FleetCardEventStore(factory, clock, new TaskService(factory)).GetBoardAsync(taskId);
+        Assert.Equal("dispatched", board.Status);
+        Assert.False(board.HasActiveLease);
+        Assert.False(board.Work?.Held);
+        Assert.Null(board.Work?.Observation);
+        Assert.Contains("Waiting for a bot", board.Work?.Next);
+    }
+
+    [Fact]
+    public async Task OpenPanelRefreshesSharedSnapshotForSameTaskInstance()
+    {
+        var card = await PrepareDispatch("qa");
+        await using var panel = new TaskDetailPanel();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(TaskDetailPanel);
+        type.GetProperty("DbFactory", flags)!.SetValue(panel, factory);
+        type.GetProperty("FleetEvents", flags)!.SetValue(panel, new FleetCardEventStore(factory, clock, new TaskService(factory)));
+        async Task<FleetCardBoardView> Refresh()
+        {
+            ParameterView.FromDictionary(new Dictionary<string, object?> { ["Task"] = card, ["IsOpen"] = true })
+                .SetParameterProperties(panel);
+            await (Task)type.GetMethod("OnParametersSetAsync", flags)!.Invoke(panel, null)!;
+            var read = (Task<FleetCardBoardView>)type.GetField("fleetRead", flags)!.GetValue(panel)!;
+            var board = await read;
+            Assert.Same(board, type.GetField("fleetBoard", flags)!.GetValue(panel));
+            return board;
+        }
+
+        Assert.Equal("tests", (await Refresh()).Work?.Phase);
+        await store.RecordAsync(taskId, new(Pc, Bot, "working"));
+        Assert.Equal("working", (await Refresh()).Work?.Phase);
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        Assert.False((await Refresh()).HasActiveLease);
+    }
+
     private async Task<TaskItem> PrepareDispatch(string stage)
     {
         using var db = factory.CreateDbContext();
@@ -433,6 +494,17 @@ public sealed class FleetPhaseTests : IDisposable
             Assert.Contains($"QA bot {Bot} is testing this card", html);
             Assert.Contains($"Desk · {Bot}", html);
             Assert.DoesNotContain("No PC observed", html);
+
+            board = board with { Status = "queued", HasActiveLease = false,
+                Work = FleetStageState.Resolve("qa", "qa", "queued", null, null, null) };
+            card.Dependencies.Add(new() { DependsOnTaskItemId = 42, DependsOnTaskItem = new() { Name = "Pending" } });
+            html = await Render<CascadingValue<TeamMapState>>(new() { ["Value"] = team, ["ChildContent"] = detail });
+            Assert.Contains("Waiting on #42", html);
+            Assert.DoesNotContain("Waiting for a bot", html);
+            card.ClaimedBy = "old holder";
+            card.ClaimedAt = clock.Now.AddDays(-2).UtcDateTime;
+            html = await Render<CascadingValue<TeamMapState>>(new() { ["Value"] = team, ["ChildContent"] = detail });
+            Assert.Contains("The board claim expired", html);
         }
     }
 

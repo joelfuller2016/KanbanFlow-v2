@@ -1748,7 +1748,8 @@
             fleetRead = null;
             fleetBoard = null;
         }
-        var refreshFleet = IsOpen && (freshOpen || taskChanged || taskInstanceChanged) ? RefreshFleetBoard() : null;
+        // Phase and lease changes can arrive without replacing or editing the task.
+        var refreshFleet = IsOpen ? RefreshFleetBoard() : null;
 
         if (freshOpen || taskChanged || !IsOpen)
         {
