@@ -15,6 +15,10 @@
 </head>
 
 <body>
+    <div id="navigation-loading" data-permanent hidden role="status" class="position-fixed top-0 start-50 translate-middle-x mt-2 px-3 py-2 rounded bg-dark text-white shadow" style="z-index: 1100">
+        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+        <span>Loading…</span>
+    </div>
     <Routes />
     <ReconnectModal />
     <script src="@Assets["lib/bootstrap/dist/js/bootstrap.bundle.min.js"]"></script>
@@ -22,6 +26,7 @@
     <script src="@Assets["js/kanbanflow.js"]"></script>
     <script type="module" src="@Assets["js/project-skip-links.js"]"></script>
     <script src="@Assets["_framework/blazor.web.js"]"></script>
+    <script src="@Assets["js/loading.js"]"></script>
 </body>
 
 </html>

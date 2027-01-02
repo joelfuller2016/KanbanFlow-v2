@@ -129,7 +129,7 @@
         </div>
 
         <div class="@(CompactVertical ? "col-12" : "col-6 col-md-3 col-lg-3")">
-            <label class="visually-hidden" for="board-filter-blocked">Filter by blocked or ready status</label>
+            <label class="visually-hidden" for="board-filter-blocked">Filter by blocked, stuck or ready status</label>
             <select id="board-filter-blocked"
                     @key="@($"blocked-{TextResetToken}")"
                     class="form-select form-select-sm"
@@ -138,7 +138,7 @@
                     @onchange="OnBlockedSelect">
                 <option value="@nameof(BlockedFilterMode.All)" selected="@(Filter.Blocked == BlockedFilterMode.All)">All readiness (Ready + Blocked)</option>
                 <option value="@nameof(BlockedFilterMode.Ready)" selected="@(Filter.Blocked == BlockedFilterMode.Ready)">Ready (unblocked)</option>
-                <option value="@nameof(BlockedFilterMode.Blocked)" selected="@(Filter.Blocked == BlockedFilterMode.Blocked)">Blocked only</option>
+                <option value="@nameof(BlockedFilterMode.Blocked)" selected="@(Filter.Blocked == BlockedFilterMode.Blocked)">Blocked or stuck</option>
             </select>
         </div>
     </div>

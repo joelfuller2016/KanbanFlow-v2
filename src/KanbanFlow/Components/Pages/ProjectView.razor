@@ -13,6 +13,8 @@
 @inject FleetWorkQueueStore FleetQueue
 @inject FleetCardStatusService FleetCardStatus
 @inject FleetLeaseStore FleetLeases
+@inject NeedsYouService Inbox
+@inject FleetStuckCache StuckCache
 @inject FleetHandoffPipelineService FleetPipeline
 @implements IAsyncDisposable
 
@@ -46,9 +48,8 @@ else if (project is null)
         }
         else
         {
-            <div class="spinner-border text-primary" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
+            <div class="spinner-border text-primary" aria-hidden="true"></div>
+            <div role="status">@(DeepLinkTaskId.HasValue ? "Loading card…" : "Loading project…")</div>
         }
     </div>
 }
@@ -398,14 +399,14 @@ else
                             }
                         </summary>
                         <BoardFilterBar CompactVertical="true"
-                                        Filter="filter" Preview="boardPreview" Extra="extraFilters" ExtraChanged="SetExtraFilters"
+                                        Filter="filter" Preview="boardPreview" Extra="extraFilters" ExtraChanged="OnExtraFiltersChanged"
                                         Labels="boardLabels"
                                         Features="featureFilterOptions"
                                         Assignees="assigneeFilterOptions"
                                         Claimants="workerFilterOptions"
                                         TextResetToken="filterTextResetToken"
                                         MatchCount="filteredTasks.Count"
-                                        TotalCount="@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)"
+                                        TotalCount="@(filter.ShowSubtasks || filter.Blocked == BlockedFilterMode.Blocked || extraFilters.Fleet == BoardFleetState.Stuck ? allTasks.Count : topLevelTaskCount)"
                                         OnSearchChanged="OnSearchChanged"
                                         OnFeatureChanged="OnFeatureChanged"
                                         OnAssigneeChanged="OnAssigneeChanged"
@@ -1570,6 +1571,22 @@ else
         catch (InvalidOperationException) { }
     }
 
+    private bool loadingUntilRender;
+
+    private void BeginLoading(string kind)
+    {
+        if (!hasRenderedInteractively) return;
+        loadingUntilRender = true;
+        _ = SignalLoadingAsync(kind);
+    }
+
+    private async Task SignalLoadingAsync(string? kind)
+    {
+        try { await JS.InvokeVoidAsync("KanbanFlow.loading", _cts.Token, kind); }
+        catch (OperationCanceledException) { }
+        catch (JSException) { }
+    }
+
     private void OpenTaskDetail(TaskItem task) => OpenTaskDetail(task, null, forceTaskExpansion: false);
 
     private void OpenTaskDetail(TaskItem task, int? addSubtaskParentId, bool forceTaskExpansion)
@@ -1577,6 +1594,7 @@ else
         outlineActionGeneration++;
         outlineRevealUnavailable = false;
         outlineRevealFocusPending = false;
+        BeginLoading("card");
         SelectOutlineItem(addSubtaskParentId is int subtaskId
             ? new(OutlineItemKind.Subtask, subtaskId) : new(OutlineItemKind.Task, task.Id));
         selectedTask = task;
@@ -1594,6 +1612,7 @@ else
 
     private void SelectTaskFromDetailPanel(TaskItem targetTask)
     {
+        BeginLoading("card");
         var resolved = allTasks.FirstOrDefault(t => t.Id == targetTask.Id) ?? targetTask;
         outlineActionGeneration++;
         outlineRevealUnavailable = false;
@@ -1775,7 +1794,9 @@ else
         observedDocParam = InitialDocId;
         observedMapViewParam = InitialMapView;
         observedMapNodeParam = InitialMapNode;
-        await LoadProject();
+        // The drawer can only open interactively. Avoid rendering the whole board twice.
+        if (RendererInfo.IsInteractive || !DeepLinkTaskId.HasValue)
+            await LoadProject();
     }
 
     private string? CurrentViewParam() =>
@@ -1938,6 +1959,11 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         hasRenderedInteractively = true;
+        if (loadingUntilRender)
+        {
+            loadingUntilRender = false;
+            await SignalLoadingAsync(null);
+        }
         if (firstRender) await LoadBoardPreferencesAsync();
 
         var requestProject = pendingRequestsProject;
@@ -2313,6 +2339,9 @@ else
             // LoadProject, and each of them can change whether a task still matches the filter.
             ApplyFilter();
             await LoadFleetQueueAsync();
+            if (filter.Blocked != BlockedFilterMode.All || extraFilters.Fleet == BoardFleetState.Stuck)
+                await LoadStuckCardsAsync();
+            if (generation != projectLoadGeneration || Id != projectId || _cts.IsCancellationRequested) return;
             ApplyFilter();
             if (selectedTask is not null)
             {
@@ -2427,6 +2456,7 @@ else
         if (string.Equals(activeView, next, StringComparison.Ordinal))
             return;
 
+        BeginLoading("view");
         activeView = next;
         if (next == "board")
         {
@@ -2918,10 +2948,11 @@ else
             ? TaskFilter.ResolveFeatureSubtree(project.Features, selectedFeatureId)
             : null;
         var active = FleetVisibleTaskIds();
-        filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, active);
+        if (extraFilters.Fleet == BoardFleetState.Stuck) active.UnionWith(stuckTaskIds);
+        filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, active, stuckTaskIds);
         if (extraFilters.Active)
             filteredTasks.RemoveAll(t => !extraFilters.Matches(t, labelsByTask.GetValueOrDefault(t.Id) ?? [],
-                FleetKind(t.Id), active.Contains(t.Id), projectReadinessByTaskId.GetValueOrDefault(t.Id)?.NeedsApproval == true));
+                FleetKind(t.Id), active.Contains(t.Id), projectReadinessByTaskId.GetValueOrDefault(t.Id)?.NeedsApproval == true, stuckTaskIds.Contains(t.Id)));
         if (boardPreview) TrimSelection();
     }
 
@@ -3026,7 +3057,27 @@ else
 
     private void OnClaimedByChanged(string? value) => UpdateFilter(filter with { ClaimedBy = value });
 
-    private void OnBlockedChanged(BlockedFilterMode mode) => UpdateFilter(filter with { Blocked = mode });
+    private HashSet<int> stuckTaskIds = [];
+
+    private async Task LoadStuckCardsAsync()
+    {
+        var projectId = Id;
+        var cards = await StuckCache.GetAsync(Inbox, _cts.Token);
+        if (Id == projectId)
+            stuckTaskIds = cards.Values.Where(i => i.ProjectId == projectId).Select(i => i.TaskId).ToHashSet();
+    }
+
+    private async Task OnBlockedChanged(BlockedFilterMode mode)
+    {
+        UpdateFilter(filter with { Blocked = mode });
+        if (mode != BlockedFilterMode.All) await RefreshStuckFilterAsync();
+    }
+
+    private async Task RefreshStuckFilterAsync()
+    {
+        await LoadStuckCardsAsync();
+        ApplyFilter();
+    }
 
     private void OnHideDoneChanged(bool value) => UpdateFilter(filter with { HideDone = value });
 
@@ -3249,16 +3300,22 @@ else
                 .ToDictionary(i => i.TaskId);
         }
         catch { fleetQueueByTask = []; }
-        try { fleetCardStatusByTask = (await FleetCardStatus.ListForPipelineAsync(projectId, pipeline)).ToDictionary(p => p.Key, p => p.Value); }
-        catch { fleetCardStatusByTask = []; }
+        IReadOnlyList<FleetTaskLeaseView>? activeLeases = null;
         try
         {
-            fleetLiveLeaseTaskIds = (await FleetLeases.ListActiveAsync())
-                .Where(lease => lease.ProjectId == project.Id)
+            activeLeases = await FleetLeases.ListActiveAsync(_cts.Token);
+            fleetLiveLeaseTaskIds = activeLeases
+                .Where(lease => lease.ProjectId == projectId)
                 .Select(lease => lease.TaskId)
                 .ToHashSet();
         }
         catch { fleetLiveLeaseTaskIds = []; }
+        try
+        {
+            fleetCardStatusByTask = (await FleetCardStatus.ListForPipelineAsync(projectId, pipeline, _cts.Token, activeLeases))
+                .ToDictionary(p => p.Key, p => p.Value);
+        }
+        catch { fleetCardStatusByTask = []; }
     }
 
     private FleetCardStatusView? FleetStatusFor(int taskId) =>
@@ -3278,10 +3335,17 @@ else
         _ = InvokeAsync(StateHasChanged);
     }
 
-    private IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks) =>
-        boardOrderMode == "completion"
-            ? TaskCompletionOrdering.OrderTasks(tasks, projectCompletionRanks)
-            : TaskOrdering.Order(tasks);
+    private IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks)
+    {
+        if (boardOrderMode == "completion")
+            return TaskCompletionOrdering.OrderTasks(tasks, projectCompletionRanks);
+
+        // Preserve manual ordering for ties and cards without a recorded date.
+        var ordered = TaskOrdering.Order(tasks);
+        return tasks.FirstOrDefault()?.Status == WorkStatus.Done
+            ? ordered.OrderByDescending(t => t.CompletedAt)
+            : ordered;
+    }
 
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {

@@ -103,7 +103,8 @@ public sealed class FleetCardStatusService(
         await ListForPipelineAsync(projectId, await queue.ListPipelineAsync(projectId, ct), ct);
 
     internal async Task<IReadOnlyDictionary<int, FleetCardStatusView>> ListForPipelineAsync(
-        int projectId, IReadOnlyList<FleetWorkQueueItemView> pipeline, CancellationToken ct = default)
+        int projectId, IReadOnlyList<FleetWorkQueueItemView> pipeline, CancellationToken ct = default,
+        IReadOnlyList<FleetTaskLeaseView>? activeLeases = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var taskRows = await db.Tasks.AsNoTracking()
@@ -120,7 +121,7 @@ public sealed class FleetCardStatusService(
             .GroupBy(i => i.TaskId)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(i => FleetWorkQueueStatuses.IsActive(i.Status))
                 .ThenByDescending(i => i.Id).First());
-        var leaseByTask = (await leases.ListActiveAsync(ct))
+        var leaseByTask = (activeLeases ?? await leases.ListActiveAsync(ct))
             .Where(l => l.ProjectId == projectId)
             .GroupBy(l => l.TaskId)
             .ToDictionary(g => g.Key, g => g.First());

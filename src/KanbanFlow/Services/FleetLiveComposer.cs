@@ -35,6 +35,28 @@ public sealed class FleetLiveComposer(
     TimeProvider clock,
     ILogger<FleetLiveComposer>? logger = null)
 {
+    // A card and a map opened together share the GSD and inventory requests.
+    // Keep the worker API uncached and let each viewer cancel its own wait.
+    private readonly Dictionary<int, (DateTimeOffset Started, Task<TeamSnapshot> Read)> viewReads = new();
+
+    internal Task<TeamSnapshot> ForViewAsync(int projectId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (viewReads)
+        {
+            var now = clock.GetUtcNow();
+            foreach (var (id, entry) in viewReads)
+            {
+                if (entry.Read.IsCompleted && (now - entry.Started >= TimeSpan.FromSeconds(2)
+                    || !entry.Read.IsCompletedSuccessfully || !entry.Read.Result.BoardOk))
+                    viewReads.Remove(id);
+            }
+            if (!viewReads.TryGetValue(projectId, out var current))
+                viewReads[projectId] = current = (now, ComposeAsync(projectId, CancellationToken.None));
+            return current.Read.WaitAsync(ct);
+        }
+    }
+
     public async Task<TeamSnapshot> ComposeAsync(int projectId, CancellationToken ct)
     {
         var feed = await TeamMapFeed.ReadAsync(projectId, ct).ConfigureAwait(false);

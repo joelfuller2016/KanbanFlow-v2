@@ -52,7 +52,7 @@ public sealed record BoardFilters(BoardFleetState Fleet = BoardFleetState.All, s
             labels.Split(separator, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     }
 
-    public bool Matches(TaskItem task, IReadOnlyList<string> labels, string? kind, bool active, bool needsApproval)
+    public bool Matches(TaskItem task, IReadOnlyList<string> labels, string? kind, bool active, bool needsApproval, bool stuck = false)
     {
         if (Label is not null && !labels.Contains(Label, StringComparer.OrdinalIgnoreCase)) return false;
         if (Fleet == BoardFleetState.All) return true;
@@ -64,7 +64,7 @@ public sealed record BoardFilters(BoardFleetState Fleet = BoardFleetState.All, s
             BoardFleetState.Working => !task.WorkerBlocked && (kind is "building" or "dispatched" or "review" or "qa"
                 || (kind is null && active)),
             BoardFleetState.NeedsYou => needsApproval || task.WorkerBlocked || kind == "deploy",
-            BoardFleetState.Stuck => TaskFilter.HasIncompleteBlockers(task),
+            BoardFleetState.Stuck => stuck || TaskFilter.HasIncompleteBlockers(task),
             _ => false
         };
     }

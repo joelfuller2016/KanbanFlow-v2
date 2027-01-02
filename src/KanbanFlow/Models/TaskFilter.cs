@@ -51,7 +51,7 @@ public sealed record TaskFilterState
     /// <summary>Optional Feature/Area filter; when set, matches that feature and its descendant sub-features.</summary>
     public int? FeatureId { get; init; }
 
-    /// <summary>Filter by dependency readiness (All, Ready only, or Blocked only).</summary>
+    /// <summary>Filter by dependency and Fleet readiness.</summary>
     public BlockedFilterMode Blocked { get; init; } = BlockedFilterMode.All;
 
     /// <summary>Hide <see cref="WorkStatus.Done"/> tasks. Off by default — the Done column is real work.</summary>
@@ -290,13 +290,16 @@ public static class TaskFilter
         TaskItem task,
         TaskFilterState state,
         IReadOnlySet<int>? allowedFeatureIds,
-        IReadOnlySet<int>? alwaysVisibleTaskIds)
+        IReadOnlySet<int>? alwaysVisibleTaskIds,
+        IReadOnlySet<int>? stuckTaskIds = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(state);
 
         var fleetVisible = alwaysVisibleTaskIds is not null && alwaysVisibleTaskIds.Contains(task.Id);
-        if (!state.ShowSubtasks && task.ParentTaskId.HasValue && !fleetVisible)
+        var stuck = stuckTaskIds?.Contains(task.Id) == true;
+        if (!state.ShowSubtasks && task.ParentTaskId.HasValue && !fleetVisible
+            && !(state.Blocked == BlockedFilterMode.Blocked && (stuck || HasIncompleteBlockers(task))))
             return false;
 
         if (state.HideDone && task.Status == WorkStatus.Done)
@@ -320,7 +323,7 @@ public static class TaskFilter
 
         if (state.Blocked != BlockedFilterMode.All)
         {
-            var isBlocked = HasIncompleteBlockers(task);
+            var isBlocked = stuck || HasIncompleteBlockers(task);
             if (state.Blocked == BlockedFilterMode.Blocked && !isBlocked)
                 return false;
             if (state.Blocked == BlockedFilterMode.Ready && isBlocked)
@@ -356,10 +359,11 @@ public static class TaskFilter
         IEnumerable<TaskItem> tasks,
         TaskFilterState state,
         IReadOnlySet<int>? allowedFeatureIds,
-        IReadOnlySet<int>? alwaysVisibleTaskIds)
+        IReadOnlySet<int>? alwaysVisibleTaskIds,
+        IReadOnlySet<int>? stuckTaskIds = null)
     {
         ArgumentNullException.ThrowIfNull(tasks);
-        return [.. tasks.Where(task => Matches(task, state, allowedFeatureIds, alwaysVisibleTaskIds))];
+        return [.. tasks.Where(task => Matches(task, state, allowedFeatureIds, alwaysVisibleTaskIds, stuckTaskIds))];
     }
 
     /// <summary>Resolve <paramref name="rootFeatureId"/> and all descendant feature IDs in <paramref name="features"/>.</summary>
