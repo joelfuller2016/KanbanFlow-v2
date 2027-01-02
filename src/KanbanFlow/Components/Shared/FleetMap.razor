@@ -12,6 +12,11 @@
             </nav>
         }
     </header>
+    <div class="strip summary" role="status">
+        <span>@Model.Idle @(Model.Idle == 1 ? "bot" : "bots") idle / @Model.Working working</span> ·
+        <span>@Model.Rooms.Count(r => r.Online) of @Model.Rooms.Count @(Model.Rooms.Count == 1 ? "machine" : "machines") online</span> ·
+        <a href="/needs-you?kind=stuck">@Model.StuckCount @(Model.StuckCount == 1 ? "card" : "cards") stuck →</a>
+    </div>
     @if (Project != null)
     {
         <div class="strip @(Model.Reason == null ? "" : "warning")" role="status">
@@ -45,20 +50,39 @@
         }
         <div class="rooms">
             @if (Model.Rooms.Count == 0) { <p>No machines have reported in yet.</p> }
+            @{
+                var firstOffline = Model.Rooms.FirstOrDefault(r => !r.Online && !r.Inactive);
+                var firstInactive = Model.Rooms.FirstOrDefault(r => r.Inactive);
+            }
             @foreach (var room in Model.Rooms)
             {
+                if (room == firstInactive)
+                {
+                    <button type="button" class="disclosure" aria-expanded="@(showInactive ? "true" : "false")"
+                            @onclick="() => showInactive = !showInactive">
+                        Not set up (@Model.Rooms.Count(r => r.Inactive)) · @(showInactive ? "Hide" : "Show")
+                    </button>
+                }
                 if (room.Inactive && !showInactive) continue;
+                if (room == firstOffline)
+                {
+                    <h2 class="offline-heading">Offline, has work assigned</h2>
+                }
                 var pc = room.Machine;
-                <article @key="pc.MachineId">
+                <article @key="pc.MachineId" class="@(room.Inactive ? "inactive" : null)">
                     <header>
                         <div class="identity">
                             <span class="device" aria-hidden="true">@(pc.Kind == "vm" ? "VM" : "PC")</span>
                             <div>
                                 <h2>@pc.Name</h2>
-                                <small>@room.Busy/@room.Lanes.Count lanes busy · @(pc.HeartbeatAt == null ? "" : "Heartbeat ")@room.Heartbeat</small>
+                                <small>@room.Busy/@room.Lanes.Count lanes busy · @room.Heartbeat</small>
                             </div>
-                            <span class="chip @pc.Status">@pc.Status</span>
+                            <span class="chip @(room.Online ? "online" : "text-bg-warning")">@(room.Online ? "Online" : "Offline")</span>
                         </div>
+                        @if (!room.Online && !room.Inactive)
+                        {
+                            <strong class="problem">@(pc.WorkerHeartbeatAt == null ? "Runner not started" : "Runner stopped checking in")</strong>
+                        }
                         @if (room.Warning != null) { <strong class="problem">@room.Warning</strong> }
                         <div class="badges">
                             @foreach (var assignment in pc.Assignments)
@@ -85,6 +109,7 @@
                             var key = (pc.MachineId, lane.Name);
                             var progress = FleetLaneDrawerModel.Progress(lane.Status, Model.AsOf);
                             var label = $"{lane.Name} on {pc.Name}, {lane.State}" +
+                                (lane.StuckCard == null ? "" : $", stuck card #{lane.StuckCard.TaskId}") +
                                 (lane.Card == null ? "" : $" on #{lane.Card.Id}, {progress}, {lane.Card.Name}");
                             <button type="button" class="lane @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")"
                                     aria-label="@label" aria-expanded="@(Selected == key ? "true" : "false")"
@@ -96,6 +121,10 @@
                                         <span class="state">@lane.State @if (lane.Busy && lane.Elapsed != null) { <span>· @lane.Elapsed</span> }</span>
                                     </span>
                                 </span>
+                                @if (lane.StuckCard is { } stuck)
+                                {
+                                    <span class="chip warning">⚑ Stuck #@stuck.TaskId</span>
+                                }
                                 @if (lane.Busy && lane.Problem != null) { <span class="problem">@lane.Problem</span> }
                                 @if (lane.Card is { } card)
                                 {
@@ -107,7 +136,7 @@
                                 {
                                     <span class="slot">@(lane.Busy ? lane.Reference ?? "Card not reported" :
                                         lane.Problem != null ? lane.Problem :
-                                        pc.Status != "online" && lane.Worker == null || room.Warning != null ? "Unavailable" :
+                                        !room.Online || room.Warning != null ? "Unavailable" :
                                         Project != null && !FleetMapModel.IsAssigned(pc, Project.Id)
                                             ? "Not assigned here" : "Free for the next card")</span>
                                 }
@@ -120,13 +149,6 @@
                         }
                     </div>
                 </article>
-            }
-            @if (Model.Rooms.Any(r => r.Inactive))
-            {
-                <button type="button" class="disclosure" aria-expanded="@(showInactive ? "true" : "false")"
-                        @onclick="() => showInactive = !showInactive">
-                    @(showInactive ? "Hide" : "Show") offline machines (@Model.Rooms.Count(r => r.Inactive))
-                </button>
             }
         </div>
     </div>

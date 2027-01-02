@@ -16,7 +16,7 @@ public sealed class FleetMapTests
     private static readonly FleetTaskLeaseView Lease = new(1, 7, 10, "pc:Desk", "CX", "Codex", 900,
         Now.UtcDateTime.AddMinutes(-12), Now.UtcDateTime, Now.UtcDateTime.AddMinutes(3));
     private static readonly FleetLiveMachine Pc = new("pc:Desk", "Desk", "pc", "online", true, Now.AddMinutes(-1),
-        [new("cx", "idle"), new("CC", "idle")], [], [new("Codex", true, 1, false)], [Assignment], [Lease], [], [], null);
+        [new("cx", "idle"), new("CC", "idle")], [], [new("Codex", true, 1, false)], [Assignment], [Lease], [], [], null, "online", Now.AddMinutes(-1));
     private static readonly FleetWorkQueueItemView Item = new(1, 10, 8, 1, "owner", Now.UtcDateTime,
         null, null, null, "queued", null, null, null, null, "Next card", "build", "dev", null);
 
@@ -26,6 +26,57 @@ public sealed class FleetMapTests
         var feed = TeamSnapshot.Empty(10) with { Machines = source == null ? [] : [source] };
         return FleetMapModel.Build(new(Now, true, [machine]), feed,
             new(10, true, [item ?? Item], 1, 0, 2, 2, capped), [Card], [], Now);
+    }
+
+    [Fact]
+    public void WorkerPresenceOverridesInventoryAndKeepsAssignedOfflineMachinesVisible()
+    {
+        var offline = Pc with { WorkerStatus = "offline", WorkerHeartbeatAt = Now.AddHours(-3),
+            HeartbeatAt = Now, Lanes = [], ActiveLeases = [] };
+        var room = Assert.Single(Build(offline).Rooms);
+        Assert.Equal("Last seen 3h 0m ago", room.Heartbeat);
+        Assert.False(room.Online);
+        Assert.False(room.Inactive);
+        Assert.True(Build(offline with { Assignments = [] }).Rooms[0].Inactive);
+        Assert.True(Build(Pc with { Status = "offline" }).Rooms[0].Online);
+    }
+
+    [Fact]
+    public async Task StuckCardsFlagCurrentAndPreviousWorkWithoutMakingIdleLanesBusy()
+    {
+        NeedsYouItem failure = new(3620, 10, "Workshop", "Fix", "Checks failed.", "stuck",
+            Now.UtcDateTime, "Open PR", "https://github.com/example/repo/pull/1");
+        var model = FleetMapModel.Build(new(Now, true, [Pc]), TeamSnapshot.Empty(10),
+            new(10, true, [], 0, 0, 0, 0, false), [Card], [], Now,
+            stuck: new Dictionary<int, NeedsYouItem> { [3620] = failure, [7] = failure with { TaskId = 7 } },
+            lastTasks: new Dictionary<(string, string), int> { [("PC:DESK", "CC")] = 3620 });
+        Assert.Equal(1, model.Idle);
+        Assert.Equal(1, model.Working);
+        Assert.Equal(7, model.Rooms[0].Lanes[0].StuckCard?.TaskId);
+        var idle = model.Rooms[0].Lanes[1];
+        Assert.Equal(failure, idle.StuckCard);
+
+        using var factory = new SqliteFileTestFactory();
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<Microsoft.EntityFrameworkCore.IDbContextFactory<KanbanFlow.Data.AppDbContext>>(factory)
+            .AddSingleton(new FleetLeaseStore(factory, TimeProvider.System, new(factory)))
+            .AddSingleton(new WorkerLeaseService(factory, null!, new(), TimeProvider.System))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var map = (await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { ["Model"] = model }))).ToHtmlString();
+            Assert.Contains("/needs-you?kind=stuck", map);
+            Assert.Contains("2 cards stuck", map);
+            Assert.Contains("Stuck #3620", map);
+            var drawer = (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { ["Model"] = new FleetLaneDrawerModel(Pc, idle, null, Now.UtcDateTime) }))).ToHtmlString();
+            Assert.Contains("Last card #3620 is stuck", drawer);
+            Assert.Contains("Checks failed.", drawer);
+            Assert.Contains("/project/10?task=3620", drawer);
+            Assert.DoesNotContain(">Ready<", drawer);
+        });
     }
 
     [Fact]
@@ -44,7 +95,7 @@ public sealed class FleetMapTests
     {
         var model = Build(Pc, Item with { TaskId = 7, Stage = "qa", Status = "dispatched" });
         var room = Assert.Single(model.Rooms);
-        Assert.Equal("1m ago", room.Heartbeat);
+        Assert.Equal("Last seen 1m ago", room.Heartbeat);
         Assert.Equal(1, room.Busy);
         Assert.Equal(2, room.Lanes.Count);
         var lane = room.Lanes[0];
@@ -140,9 +191,9 @@ public sealed class FleetMapTests
     [Fact]
     public void OfflineRoomKeepsWorkButCannotTakeQueuedCards()
     {
-        var model = Build(Pc with { Status = "offline", Reachable = false, HeartbeatAt = null });
+        var model = Build(Pc with { WorkerStatus = "offline", WorkerHeartbeatAt = null, HeartbeatAt = Now });
         Assert.Equal("No online PC has a lane for this project.", model.Reason);
-        Assert.Equal("No heartbeat", model.Rooms[0].Heartbeat);
+        Assert.Equal("Never seen", model.Rooms[0].Heartbeat);
         Assert.Equal("PC offline", model.Rooms[0].Lanes[0].Problem);
         Assert.Equal(7, model.Rooms[0].Lanes[0].Card!.Id);
     }
@@ -257,7 +308,7 @@ public sealed class FleetMapTests
             var root = await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Model"] = FleetMapModel.Build(new(Now, true, [Pc with
-                    { Status = pcState, Lanes = [new("cx", worker), new("CC", "idle")] }]),
+                    { WorkerStatus = pcState, Lanes = [new("cx", worker), new("CC", "idle")] }]),
                     TeamSnapshot.Empty(10), new(10, true, [Item], 1, 0, 2, 2, false), [Card], [], Now,
                     new Dictionary<int, FleetLaneStatus> { [Lease.Id] = new("pc:Desk", "CX", "Codex", true,
                         7, Card.Name, "working", null, null, null, null, [], 10, Lease.Id, Lease.AcquiredAt,

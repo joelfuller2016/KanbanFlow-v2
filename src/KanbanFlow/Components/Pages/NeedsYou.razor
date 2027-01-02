@@ -5,13 +5,24 @@
 <PageTitle>Needs you · KanbanFlow</PageTitle>
 
 <header>
-    <h1>Needs you @(result == null ? "" : $"· {result.Items.Count}")</h1>
-    <p>Across all projects, oldest first in each group.</p>
+    <h1>Needs you @(result == null ? "" : $"· {(StuckOnly ? result.CountsByKind[NeedsYouService.Stuck] : result.OwnerCount)}")</h1>
+    @if (StuckOnly)
+    {
+        <a href="/needs-you">Show all groups</a>
+    }
+    else if (result != null)
+    {
+        <p>Blocked · @result.CountsByKind[NeedsYouService.Blocked] &nbsp; Stale · @result.CountsByKind[NeedsYouService.Stale]</p>
+    }
 </header>
 
 @if (failed)
 {
     <p class="panel" role="alert">The inbox couldn’t load. <a href="/needs-you">Try again</a></p>
+}
+else if (StuckOnly && result?.CountsByKind[NeedsYouService.Stuck] == 0)
+{
+    <p class="panel">No stuck cards.</p>
 }
 else if (result is { Items.Count: 0 })
 {
@@ -21,32 +32,29 @@ else if (result != null)
 {
     <div class="inbox">
         <div>
-            @foreach (var kind in NeedsYouService.Kinds.Where(k => result.CountsByKind[k] > 0))
+            @foreach (var kind in NeedsYouService.Kinds.Where(k => k != NeedsYouService.Stale && (!StuckOnly || k == NeedsYouService.Stuck) && result.CountsByKind[k] > 0))
             {
                 <section aria-labelledby="@kind">
                     <h2 id="@kind">@Heading(kind) · @result.CountsByKind[kind]</h2>
-                    @foreach (var item in result.Items.Where(i => i.ReasonKind == kind))
-                    {
-                        <article class="@kind">
-                            <div>
-                                <h3>#@item.TaskId · @item.Title</h3>
-                                <div class="reason">@item.Reason</div>
-                                <div class="meta">
-                                    <span>@item.ProjectName</span>
-                                    <time datetime="@item.Since.ToString("O")" title="@item.Since.ToString("u")">Waiting @Age(item.Since)</time>
-                                </div>
-                            </div>
-                            <a class="action" href="@item.ActionUrl" aria-label="@($"{item.ActionLabel} for #{item.TaskId}")">@item.ActionLabel</a>
-                        </article>
-                    }
+                    @Rows(kind)
                 </section>
+            }
+            @if (!StuckOnly && result.CountsByKind[NeedsYouService.Stale] > 0)
+            {
+                <details>
+                    <summary>Clean up · @result.CountsByKind[NeedsYouService.Stale] stale</summary>
+                    @Rows(NeedsYouService.Stale)
+                </details>
             }
         </div>
         <aside class="panel">
-            <h2>What counts as “Needs you”</h2>
+            <h2>What counts toward the badge</h2>
             <ul>
                 <li>Failed QA or checks, expired leases and worker errors</li>
                 <li>Pull requests to review and deployments to approve</li>
+            </ul>
+            <h2>Also tracked</h2>
+            <ul>
                 <li>Blocked work and unfinished dependencies</li>
                 <li>Unclaimed work in progress with no updates for @Inbox.StaleHours hours</li>
             </ul>
@@ -55,6 +63,26 @@ else if (result != null)
 }
 
 @code {
+    [SupplyParameterFromQuery] public string? Kind { get; set; }
+    private bool StuckOnly => Kind == NeedsYouService.Stuck;
+
+    private RenderFragment Rows(string kind) => @<div>
+        @foreach (var item in result!.Items.Where(i => i.ReasonKind == kind))
+        {
+            <article class="@kind">
+                <div>
+                    <h3>#@item.TaskId · @item.Title</h3>
+                    <div class="reason">@item.Reason</div>
+                    <div class="meta">
+                        <span>@item.ProjectName</span>
+                        <time datetime="@item.Since.ToString("O")" title="@item.Since.ToString("u")">Waiting @Age(item.Since)</time>
+                    </div>
+                </div>
+                <a class="action" href="@item.ActionUrl" aria-label="@($"{item.ActionLabel} for #{item.TaskId}")">@item.ActionLabel</a>
+            </article>
+        }
+    </div>;
+
     private NeedsYouInbox? result;
     private bool failed;
 

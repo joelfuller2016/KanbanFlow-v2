@@ -45,6 +45,12 @@ button:enabled:hover, .work:hover { color: #144e88; background: #eaf4ff; border-
 :is(button, a):focus-visible, .focused { outline: 3px solid #155ab2; outline-offset: 2px; }
 .strip { background: white; border: 1px solid var(--line); padding: 12px 16px; margin: 16px 0; border-radius: 12px; }
 .warning { border-color: #edb334; background: #fff4d6; }
+.summary { margin: 8px 0; padding: 6px 12px; font-size: 13px; }
+.summary a, .chip.warning { color: #824900; font-weight: 700; }
+.chip.warning { background: #fff0c2; }
+.offline-heading { grid-column: 1 / -1; }
+.inactive { background: #f6f8fa; box-shadow: none; }
+.inactive h2 { color: var(--muted); }
 .map-body { display: flex; align-items: flex-start; gap: 16px; }
 aside, article {
     min-width: 0;

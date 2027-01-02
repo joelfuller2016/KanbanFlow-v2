@@ -65,7 +65,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        try { count = (await Inbox.PageSnapshotAsync()).Items.Count; }
+        try { count = (await Inbox.PageSnapshotAsync()).OwnerCount; }
         catch (Exception ex) { Logger.LogWarning(ex, "Could not load Needs you count"); }
     }
 }

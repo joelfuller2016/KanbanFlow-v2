@@ -5,6 +5,8 @@ using KanbanFlow.Models.Workflows;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -70,6 +72,7 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal([checks.Id, qa.Id, deploy.Id, review.Id, blocked.Id, stale.Id], inbox.Items.Select(i => i.TaskId));
         Assert.Equal(["stuck", "stuck", "deploy", "review", "blocked", "stale"], inbox.Items.Select(i => i.ReasonKind));
         Assert.Equal(2, inbox.CountsByKind["stuck"]);
+        Assert.Equal(4, inbox.OwnerCount);
         Assert.Equal("Other", inbox.Items[3].ProjectName);
         Assert.Equal(Pr, inbox.Items[3].ActionUrl);
         Assert.Equal(Now.AddHours(-2), inbox.Items[1].Since);
@@ -293,6 +296,21 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Fact]
+    public async Task MapUsesLatestLaneHistoryEvenWhenOlderCardRemainsStuck()
+    {
+        var first = Card();
+        var second = Card();
+        db.FleetTaskLeaseHistories.AddRange(
+            new FleetTaskLeaseHistory { TaskId = first.Id, MachineId = "pc:Desk", LaneId = "CX", EndReason = "expired", EndedAt = Now },
+            new FleetTaskLeaseHistory { TaskId = second.Id, MachineId = "pc:desk", LaneId = "cx", EndReason = "released", EndedAt = Now });
+        Assert.Equal(first.Id, Assert.Single((await Read()).Items).TaskId);
+        var phases = new FleetPhaseEventStore(factory, new Clock());
+        var last = Assert.Single(await phases.LastTasksAsync(default));
+        Assert.Equal(second.Id, last.Value);
+        Assert.Equal(("PC:DESK", "CX"), last.Key);
+    }
+
+    [Fact]
     public async Task ExcludesCompletedAndArchivedWork()
     {
         Card(WorkStatus.Done).WorkerBlocked = true;
@@ -328,6 +346,39 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal($"/project/{feature.ProjectId}?task={card.Id}", Assert.Single(inbox.Items).ActionUrl);
     }
 
+    private sealed class InboxNavigation : NavigationManager
+    {
+        public InboxNavigation(string path) => Initialize("http://localhost/", "http://localhost" + path);
+    }
+
+    [Theory]
+    [InlineData("/needs-you", false)]
+    [InlineData("/needs-you?kind=stuck", true)]
+    public async Task PageFiltersStuckAndCollapsesOnlyStaleWork(string path, bool filtered)
+    {
+        Card(WorkStatus.InProgress, 48);
+        Card().WorkerBlocked = true;
+        Card().LeaseExpiresAt = Now.AddMinutes(-5);
+        db.SaveChanges();
+        var nav = new InboxNavigation(path);
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<NavigationManager>(nav)
+            .AddSupplyValueFromQueryProvider()
+            .AddSingleton<TimeProvider>(new Clock())
+            .AddSingleton(new NeedsYouService(factory, new Clock(), new ConfigurationManager()))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.RenderComponentAsync<KanbanFlow.Components.Pages.NeedsYou>();
+            return root.ToHtmlString();
+        });
+        var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+        Assert.Single(doc.QuerySelectorAll("article.stuck"));
+        Assert.Equal(!filtered, doc.QuerySelector("article.blocked") != null);
+        Assert.Equal(!filtered, doc.QuerySelector("details:not([open]) article.stale") != null);
+    }
+
     [Fact]
     public void PageAndNavigationExposeTheInboxAccessibly()
     {
@@ -340,5 +391,7 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Contains("href=\"/needs-you\"", nav);
         Assert.Contains("@if (count > 0)", nav);
         Assert.Contains("bg-warning", nav);
+        Assert.Contains(".OwnerCount", nav);
+        Assert.Contains("<summary>Clean up", page);
     }
 }

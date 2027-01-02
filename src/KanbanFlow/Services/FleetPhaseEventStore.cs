@@ -102,6 +102,21 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
     private static string? WorkerError(FleetLane? worker) =>
         worker?.Error ?? (worker?.State == "error" ? "Worker error" : null);
 
+    // Match GetLaneAsync's latest release across all tasks before checking for stuck cards.
+    internal async Task<Dictionary<(string Machine, string Lane), int>> LastTasksAsync(CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = await (from h in db.FleetTaskLeaseHistories
+                          join t in db.Tasks on h.TaskId equals t.Id
+                          group h by new { Machine = h.MachineId.ToUpper(), Lane = h.LaneId.ToUpper() } into g
+                          select new
+                          {
+                              g.Key.Machine, g.Key.Lane,
+                              TaskId = g.OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id).First().TaskId
+                          }).ToListAsync(ct);
+        return rows.ToDictionary(r => (r.Machine, r.Lane), r => r.TaskId);
+    }
+
     public async Task<FleetLaneStatus> GetLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         var machine = FleetAssignmentStore.NormalizeMachineId(machineId);

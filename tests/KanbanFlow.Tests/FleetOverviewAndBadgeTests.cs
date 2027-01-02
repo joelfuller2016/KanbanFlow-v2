@@ -235,6 +235,8 @@ public sealed class FleetOverviewAndBadgeTests
             .AddScoped<FleetLiveService>()
             .AddScoped<FleetWorkQueueStore>()
             .AddScoped<FleetPhaseEventStore>()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+            .AddScoped<NeedsYouService>()
             .BuildServiceProvider();
         await using var renderer = new Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure.StaticHtmlRenderer(
             services, services.GetRequiredService<ILoggerFactory>());

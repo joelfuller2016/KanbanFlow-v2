@@ -17,6 +17,14 @@
         <div class="hb"><span class="dot @Model.State"></span> @(Model.State == "ready" ? "Idle" : char.ToUpperInvariant(Model.State[0]) + Model.State[1..]) · heartbeat @Model.Heartbeat</div>
     </header>
     <div class="db">
+        @if (Model.Lane.StuckCard is { } stuck)
+        {
+            <div class="banner stalled" role="status">
+                <div class="bt">@(Model.Lane.Card?.Id == stuck.TaskId ? "Card" : "Last card") #@stuck.TaskId is stuck</div>
+                @stuck.Reason
+                <div class="acts"><a href="/project/@(stuck.ProjectId)?task=@stuck.TaskId">Open card</a></div>
+            </div>
+        }
         @if (Model.Stall is { } reason)
         {
             <div class="banner stalled" role="status">
@@ -53,7 +61,7 @@
         }
         @if (!Model.Lane.Busy)
         {
-            @if (Model.State == "ready")
+            @if (Model.State == "ready" && Model.Lane.StuckCard == null)
             {
                 <div class="banner ready">
                     <div class="bt">Ready</div>
